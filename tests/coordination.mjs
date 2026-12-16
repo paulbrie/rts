@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import {inbox} from '../coordination.mjs';
+const box=inbox(':memory:'),a=crypto.randomUUID(),b=crypto.randomUUID();
+assert.throws(()=>box.notes(''));
+box.add(a,'Hello','Hi');
+const [{id}]=box.pending();
+box.reply(id,'Received');
+assert.throws(()=>box.reply(id,'Duplicate'));
+assert.deepEqual(box.pending(),[]);
+assert.equal(box.notes(a)[0].desktop,'Received');
+assert.deepEqual(box.notes(b),[]);
+box.add(b,'Other','Answer');
+box.clear(a);
+assert.deepEqual(box.notes(a),[]);
+assert.equal(box.pending().length,1);
+box.close();

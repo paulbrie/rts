@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Simulation settings · Frontier Command</title>
+<link rel="stylesheet" href="settings.css">
+</head><body>
+<header><div><small>FRONTIER COMMAND &nbsp; / &nbsp; SIMULATION</small><h1>Settings</h1></div>
+<div class="right"><span id="active"></span><a href="./">Launch game ↗</a></div></header>
+<section id="controls">
+<label>Preset & version<select id="preset"></select></label>
+<label>Compare with<select id="compare"></select></label>
+<label>Save as<input id="name" maxlength="48" placeholder="New preset name"></label>
+<button id="copy">Duplicate</button><button id="import">Import</button>
+<input type="file" hidden accept=".json" id="file">
+<button id="export">Export JSON</button>
+</section>
+<main><nav id="nav"></nav><article>
+<div class="title"><h2 id="title"></h2><button id="reset">Reset section</button></div>
+<div id="fields"></div>
+</article></main>
+<footer><div><div role="status" id="message"></div><p>Apply sets the preset for new game tabs. Existing battles and training continue unchanged.</p></div>
+<button id="undo">Undo</button><button id="all">Reset all</button>
+<button id="save">Save version</button><button class="primary" id="apply">Apply</button></footer>
+<dialog id="question"><form method="dialog"><h2 id="ask"></h2><button value="no">Cancel</button> <button class="primary" value="yes">Continue</button></form></dialog>
+<script type="module" src="src/settings.js"></script></body></html>

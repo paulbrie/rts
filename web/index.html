@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FRONTIER COMMAND — Rust + WebGPU 3D Tactics</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="viewport-wrap">
+    <canvas
+      id="gpu-canvas"
+      role="application"
+      aria-label="3D Real-Time Strategy battlefield with two factions competing over capture zones"
+    ></canvas>
+    <canvas id="unit-hud-canvas" aria-hidden="true"></canvas>
+    <div id="marquee" hidden></div>
+    <!-- Screen-projected 3D Zone Labels -->
+    <div id="zone-labels" aria-hidden="true">
+      <div id="zone-pins"></div>
+    </div>
+  </div>
+
+  <div id="vehicle-view" hidden>
+    <div class="vehicle-id"><strong></strong><div class="condition"></div></div>
+    <div class="vehicle-compass"><canvas width="720" height="104" aria-hidden="true"></canvas><b class="bearing"></b></div>
+    <button id="leave-vehicle" type="button">Back to map <kbd>Esc</kbd></button>
+    <div class="vehicle-health"><div class="motion"></div><div class="vitality"></div></div>
+    <div class="stores"></div>
+    <div class="view-hint">Drag to look around · R to recenter</div>
+  </div>
+  <section id="army-value" aria-label="Live army value" title="Deployment cost of all surviving units, including hidden and transported units. Hover for past totals.">
+    <div><strong>Army value · CP</strong><time>Live</time>
+      <span class="blue">Blue <b>0</b></span><span class="red">Red <b>0</b></span>
+    </div>
+    <canvas role="img" aria-label="Army value over match time"></canvas>
+  </section>
+  <!-- Top Tactical Scoreboard & Controls -->
+  <header id="hud-top">
+    <section class="faction-score blue">
+      <div class="faction-meta">
+        <span class="faction-tag">VANGUARD</span>
+        <span class="rate-pill" id="rate-blue">+0/s</span>
+      </div>
+      <div class="score-row">
+        <span class="score-num" id="score-blue">0</span>
+        <span class="score-cap">/ 1000</span>
+      </div>
+      <div class="score-bar"><div class="score-fill" id="bar-blue"></div></div>
+    </section>
+
+    <section class="zones-strip" aria-label="Capture Zones">
+      <div class="match-clock" id="match-clock">00:00</div>
+      <div class="zone-cards"></div>
+      <div class="win-rule">ALL 3 ZONES = INSTANT VICTORY &bull; +1 PT/SEC PER ZONE &bull; FIRST TO 1000</div>
+    </section>
+
+    <section class="faction-score red">
+      <div class="faction-meta">
+        <span class="rate-pill" id="rate-red">+0/s</span>
+        <span class="faction-tag">CRIMSON AI</span>
+      </div>
+      <div class="score-row">
+        <span class="score-cap">1000 /</span>
+        <span class="score-num" id="score-red">0</span>
+      </div>
+      <div class="score-bar"><div class="score-fill" id="bar-red"></div></div>
+    </section>
+  </header>
+
+  <!-- Top-Right Engine Telemetry & Match Controls -->
+  <aside id="hud-toolbar">
+    <div class="telemetry-pill" id="engine-status">Loading Rust WASM + WebGPU...</div>
+    <div class="telemetry-pill mono" id="perf-pill">60 FPS &bull; Sim 0.1ms</div>
+    <div class="tool-buttons">
+      <button class="settings-link" type="button">Settings</button>
+      <button id="btn-nn-lab" type="button" class="nn-lab-trigger" title="Open Armata-style Commander &amp; Unit Neural Network Lab">Neural Lab: All units</button>
+      <button id="btn-pause" type="button" title="Pause / Resume (Space)">Pause</button>
+      <button id="btn-speed" type="button" title="Cycle simulation speed through 1×, 2×, 3×, 4×, 8× and 16×">1x</button>
+      <button id="btn-aiblue" type="button" title="Toggle AI Commander for Vanguard (Watch AI vs AI)">Auto-AI: OFF</button>
+      <button id="btn-labels" type="button" aria-pressed="true" title="Show the active controller over each unit">Pilots: ON</button>
+      <button id="btn-routes" type="button" aria-pressed="false" title="Show movement routes for all visible units. Manual waypoints always remain visible.">Routes: OFF</button>
+      <button id="btn-fog" type="button" class="active" title="Toggle Fog of War (Unseen enemies are hidden and units only fire on sight)">Fog: ON</button>
+      <button id="btn-mute" type="button" title="Toggle Synthesized SFX">SFX: ON</button>
+      <button id="chat-toggle" type="button" aria-controls="game-chat" aria-expanded="false">Codex chat</button>
+      <button id="btn-help" type="button" title="Controls & Unit Guide">?</button>
+      <button id="export-simulation" type="button" title="Download up to 10 minutes of JSON data for both factions, including hidden units">Export simulation</button>
+      <button type="button" class="copy-simulation" title="Copy up to 10 minutes of JSON for both sides, including hidden units" aria-live="polite">Copy simulation</button>
+      <button id="btn-restart" type="button" class="danger" title="Restart Battle">Restart</button>
+    </div>
+    <div id="commander-orders">
+      <button type="button" aria-expanded="false">Commander orders <span>History ▾</span></button>
+      <div id="order-log"></div>
+      <label class="battle-repeat" title="Start another battle on a new map five seconds after each result">
+        <input type="checkbox" id="auto-restart"> Auto-restart
+        <span>New map · 5s delay</span>
+      </label>
+      <details class="nn-library matchup" id="match-setup">
+        <summary>Match setup <span id="match-status"></span></summary>
+        <label>Battlefield<select id="map-size">
+          <option value="1">Small · 1×1 km · 3 zones</option>
+          <option value="2">Medium · 2×2 km · 5 zones</option>
+          <option value="3">Large · 3×3 km · 7 zones</option>
+        </select></label>
+        <div class="controller-grid" id="match-grid"></div>
+        <small class="opening-note">After the first buy, commanders replace missing Always 1 units in row order. Starting units count.</small>
+        <small id="match-note" role="status"></small>
+        <div class="nn-version-save">
+          <button type="button" id="match-start">Start new match</button>
+          <button type="button" id="match-end" hidden>End matchup</button>
+        </div>
+      </details>
+    </div>
+  </aside>
+
+  <aside id="game-chat" hidden aria-label="Codex chat">
+    <header><strong>Codex chat</strong><small id="chat-link">CLI</small>
+      <button id="chat-clear" type="button">Clear</button>
+      <button id="chat-close" type="button" aria-label="Close chat">✕</button>
+    </header>
+    <div class="chat-tools">
+      <label><input id="chat-control" type="checkbox" checked> Allow UI controls</label>
+      <button id="chat-copy" type="button" disabled title="Copy a private Codex CLI launch command for this tab">Copy CLI command</button>
+    </div>
+    <div class="chat-tools">
+      <label><input id="chat-desktop" type="checkbox"> Share chats &amp; batch reports with desktop</label>
+      <span id="chat-sync" role="status"></span>
+    </div>
+    <div id="chat-log" role="log" aria-label="Conversation"></div>
+    <div id="chat-status" role="status"></div>
+    <form id="chat-form">
+      <textarea rows="2" id="chat-input" aria-label="Message Codex" placeholder="Ask about the game…" maxlength="3000" required></textarea>
+      <button type="submit" id="chat-send">Send</button>
+    </form>
+    <small>Enter sends · Shift + Enter adds a line · Esc closes</small>
+  </aside>
+  <script type="module" src="./src/game-chat.js"></script>
+
+  <!-- Armata-style Commander & Per-Unit Neural Network Tuning Lab -->
+  <aside id="nn-lab-drawer" hidden aria-label="Commander and Unit Neural Network Lab">
+    <div class="nn-header">
+      <div class="oracle-title">
+        <div class="nn-kicker">ORACLE · OBSERVER ONLY</div>
+        <div class="nn-title-row"><h2>Doctrine classifier</h2></div>
+      </div>
+      <div>
+        <div class="nn-kicker" id="nn-kicker">COMMANDER NEURAL LAB &bull; ARMATA TINY-NET</div>
+        <div class="nn-title-row">
+          <h2 id="nn-brain-title">Strategic Commander Brain</h2>
+          <span class="nn-badge mono" id="nn-gen-badge">GEN 0 &bull; 420 WEIGHTS</span>
+        </div>
+      </div>
+      <div class="nn-head-actions">
+        <button class="settings-link nn-expand" type="button">Settings</button>
+        <button id="btn-expand-nn-lab" type="button" class="nn-expand" title="Toggle Wide Analytics Dashboard">Expand &#x2922;</button>
+        <button id="btn-close-nn-lab" type="button" class="nn-close" title="Close Neural Lab">&times;</button>
+      </div>
+    </div>
+
+    <!-- Commander + One-at-a-Time Unit Brain Pipeline -->
+    <div class="nn-unit-tabs" role="tablist" aria-label="Neural Network Slots">
+      <button class="nn-unit-tab commander active" data-unit="commander" data-label="Strategic Commander" type="button">
+        <span>CMD</span><small>READY</small>
+      </button>
+      <button class="nn-unit-tab" data-unit="attack-heli" data-label="Attack Helicopter" type="button">
+        <span>Heli</span><small>READY</small>
+      </button>
+      <button class="nn-unit-tab" data-unit="anti-air" data-label="Mobile AA" type="button">
+        <span>AA</span><small>READY</small>
+      </button>
+      <button class="nn-unit-tab" data-unit="artillery" data-label="155mm Artillery" type="button">
+        <span>Arty</span><small>READY</small>
+      </button>
+      <button class="nn-unit-tab" data-unit="tank" data-label="Main Battle Tank" type="button">
+        <span>Tank</span><small>READY</small>
+      </button>
+      <button class="nn-unit-tab" data-unit="transport" data-label="Transport Helicopter" type="button">
+        <span>Trans</span><small>READY</small>
+      </button>
+      <button class="nn-unit-tab" data-unit="infantry" data-label="Infantry Squad" type="button">
+        <span>Inf</span><small>READY</small>
+      </button>
+      <button class="nn-unit-tab" data-unit="stryker" data-label="Stryker APC" type="button">
+        <span>APC</span><small>READY</small>
+      </button>
+      <button class="nn-unit-tab" data-unit="support" data-label="Support Vehicle" type="button">
+        <span>Supp</span><small>READY</small>
+      </button>
+      <button class="nn-unit-tab" type="button" id="oracle-tab" aria-controls="oracle-panel" aria-selected="false" title="Oracle · Opponent doctrine classifier">
+        <span>Oracle</span><small>LIVE</small>
+      </button>
+    </div>
+
+    <section id="oracle-panel" aria-label="Oracle doctrine classifier" hidden>
+      <div class="oracle-box">
+        <div class="oracle-row"><strong>Opponent estimates</strong><time id="oracle-clock"></time></div>
+        <div id="oracle-estimates"></div>
+        <small>Lines show the leading probability over the last 2 minutes. Unknown means fewer than 3 unique sightings or a top probability below 45%.</small>
+        <div id="oracle-last" hidden></div>
+      </div>
+      <div class="oracle-box">
+        <label class="oracle-row">Observer version <select id="oracle-version"></select></label>
+        <div class="oracle-row">
+          <select id="oracle-games" aria-label="Oracle training matches">
+            <option value="16">16 matches</option>
+            <option value="48" selected>48 matches</option>
+            <option value="128">128 matches</option>
+          </select>
+          <button id="oracle-train" type="button">Train new version</button>
+        </div>
+        <progress id="oracle-progress" aria-label="Oracle training progress" hidden></progress>
+        <small id="oracle-status" role="status"></small>
+      </div>
+      <div class="oracle-box">
+        <div class="oracle-row"><strong>Accuracy</strong><span id="oracle-split"></span></div>
+        <div id="oracle-accuracy"></div>
+        <small id="oracle-test"></small>
+        <details open>
+          <summary>Validation confusion matrix</summary>
+          <div id="oracle-matrix"></div>
+          <small>Rows show actual compositions. Columns show predictions. ? means Unknown and counts as a miss.</small>
+        </details>
+      </div>
+      <details class="oracle-box">
+        <summary>How Oracle learns</summary>
+        <p>Oracle uses the proportions of eight unit types and the number seen. A 9 → 12 → 8 network estimates eight possible compositions. It never issues orders.</p>
+        <p>Each simulated side starts with ten units. A heavy category has a unique lead and at least 40% of deployments. Air includes both helicopter types. Other mixes are Balanced.</p>
+        <p>One background worker runs matches without reinforcements. Training also uses 1,400 generated examples of fully observed teams. Reported scores use simulated matches only.</p>
+        <p>One quarter of maps are reserved for validation. If available, the newest saved commander runs only on validation maps. Matches ending early skip later checkpoints.</p>
+        <p>At battle end, Oracle compares its estimates with all deployments, including losses. The label describes the unit mix.</p>
+      </details>
+    </section>
+
+    <div class="nn-scroll">
+      <details class="nn-library matchup">
+        <summary>Training opponents <span id="training-status"></span></summary>
+        <div class="controller-grid" id="training-grid"></div>
+        <small class="opening-note">After First buy, the commander saves CP for missing Always 1 units in row order. Starting units count. Extra units are allowed.</small>
+        <small>Copy match setup replaces both training lineups, including First buy and Always 1.</small>
+        <small id="training-note" role="status"></small>
+        <div class="nn-version-save">
+          <button type="button" id="training-copy">Copy match setup</button>
+          <button type="button" id="training-reset">Reset lineup</button>
+        </div>
+      </details>
+      <section class="nn-library" aria-label="Network versions">
+        <div class="nn-version-heading">TEST NETWORKS <button id="net-pair">Watch pair</button></div>
+        <label>Commander<select id="net-commander"></select></label>
+        <label><span id="pilot-name">Attack Helicopter</span><select id="net-attack-heli"></select></label>
+        <div class="nn-version-save">
+          <input id="net-name" aria-label="Network name" maxlength="48" placeholder="Version name (optional)">
+          <button id="net-save" type="button">Save champion</button>
+        </div>
+        <small id="net-note" role="status"></small>
+      </section>
+      <details class="nn-library matchup" id="exam-setup">
+        <summary>Exam setup <span id="exam-status"></span></summary>
+        <label>Lineup source<select id="exam-source">
+          <option value="training">Training opponents</option>
+          <option value="match">Match setup</option>
+          <option value="scripted">Scripted</option>
+          <option value="custom">Custom exam</option>
+        </select></label>
+        <label>Exam map<select id="exam-map">
+          <option value="auto">Follow setup</option>
+          <option value="1">Small · 1×1 km · 3 zones</option>
+          <option value="2">Medium · 2×2 km · 5 zones</option>
+          <option value="3">Large · 3×3 km · 7 zones</option>
+        </select></label>
+        <small id="exam-note" role="status"></small>
+        <div class="controller-grid" id="exam-grid"></div>
+        <button id="exam-copy" type="button">Customize a copy</button>
+      </details>
+      <!-- Primary Evolution & Live Watch Controls -->
+      <div class="nn-actions">
+        <button id="nn-btn-train" type="button" class="nn-primary">Train Evolution</button>
+        <button id="nn-btn-step-gen" data-generations="1" type="button">+1 Gen</button>
+        <button id="nn-btn-watch" type="button" class="nn-accent">Watch selected</button>
+        <button id="nn-btn-exam" type="button">Run Exam (5 Seeds)</button>
+        <button id="nn-btn-deploy" type="button">Commander NN: OFF</button>
+        <button id="nn-btn-reset" type="button" class="danger">Reset</button>
+        <button type="button" data-generations="10">+10 Gen</button>
+        <button type="button" data-generations="50">+50 Gen</button>
+        <button type="button" data-generations="100">+100 Gen</button>
+      </div>
+
+      <section class="auto-plan">
+        <label>Auto training · extra generations
+          <input id="plan-count" type="number" min="1" max="10000" step="1" value="500">
+        </label>
+        <button id="plan-start" type="button">Start auto</button>
+        <progress id="plan-progress" value="0" max="1" aria-label="Training progress"></progress>
+        <small id="plan-status" role="status">Runs in batches of up to 100. Keep this game tab open.</small>
+      </section>
+      <div class="nn-eval-bar"><div id="nn-eval-fill"></div></div>
+      <div class="nn-cores-bar mono" id="nn-cores-bar">
+        <div class="nn-cores-head">
+          <span id="nn-cores-title">MULTI-CORE WASM POOL</span>
+          <span id="nn-cores-summary">Ready</span>
+        </div>
+        <div class="nn-cores-leds" id="nn-cores-leds"></div>
+      </div>
+      <div class="nn-metrics-grid" id="nn-metrics-grid"></div>
+      <div class="nn-tune-row">
+          <label><input type="checkbox" id="nn-auto-tune" checked> Auto-tune mutations</label>
+          <span id="nn-tune-values" class="mono"></span>
+        </div>
+        <div class="nn-coach-box mono" id="nn-coach-box">Training Coach: Click "Train Evolution" to begin collecting live convergence &amp; reward diagnostics.</div>
+      <div class="nn-exam-wrap">
+        <div class="nn-exam-box mono" id="nn-exam-box">No Exam yet — click "Run Exam (5 Seeds)" to test generalization on unseen battles.</div>
+        <details id="nn-exam-lineup" hidden><summary></summary><div></div></details>
+        <div class="nn-exam-seeds mono" id="nn-exam-seeds" hidden></div>
+      </div>
+
+      <div class="nn-dashboard-grid">
+        <div class="nn-col">
+          <!-- Fitness Curve + Population Spread Band -->
+          <div class="nn-section">
+            <div class="nn-sec-head">
+              <span>FITNESS CURVE (BEST / AVG / MIN BAND)</span>
+              <span class="mono subtle" id="nn-fit-meta">Rust WASM Headless</span>
+            </div>
+            <canvas id="nn-fitness-chart" width="380" height="118"></canvas>
+          </div>
+
+          <!-- Champion Reward Attribution Breakdown -->
+          <div class="nn-section">
+            <div class="nn-sec-head">
+              <span>CHAMPION REWARD ATTRIBUTION</span>
+              <span class="mono subtle" id="nn-reward-meta">7 Weighted Terms</span>
+            </div>
+            <div class="nn-reward-bars" id="nn-reward-bars"></div>
+          </div>
+
+          <!-- Generation Population Distribution -->
+          <div class="nn-section">
+            <div class="nn-sec-head">
+              <span>POPULATION FITNESS DISTRIBUTION</span>
+              <span class="mono subtle" id="nn-pop-meta">Elites &bull; Pool &bull; Culled</span>
+            </div>
+            <canvas id="nn-pop-chart" width="380" height="86"></canvas>
+          </div>
+
+          <!-- Doctrine Presets + Tunable Reward Shaping Sliders -->
+          <div class="nn-section">
+            <div class="nn-sec-head">
+              <span>FITNESS REWARD SHAPING</span>
+              <div class="nn-presets" id="nn-presets-row">
+                <button class="nn-preset-btn" data-preset="0" type="button">Balanced</button>
+                <button class="nn-preset-btn" data-preset="1" type="button">Blitzkrieg</button>
+                <button class="nn-preset-btn" data-preset="2" type="button">Attrition</button>
+              </div>
+            </div>
+            <div class="nn-sliders">
+              <label><span id="nn-w-0-lbl">Zone Control</span><strong class="mono" id="nn-w-0-val">45</strong><input id="nn-w-0" type="range" min="0" max="100" step="1" value="45" /></label>
+              <label><span id="nn-w-1-lbl">Victory Score Lead</span><strong class="mono" id="nn-w-1-val">32</strong><input id="nn-w-1" type="range" min="0" max="80" step="1" value="32" /></label>
+              <label><span id="nn-w-2-lbl">Enemy Attrition</span><strong class="mono" id="nn-w-2-val">24</strong><input id="nn-w-2" type="range" min="0" max="80" step="1" value="24" /></label>
+              <label><span id="nn-w-3-lbl">Army Survival</span><strong class="mono" id="nn-w-3-val">26</strong><input id="nn-w-3" type="range" min="0" max="80" step="1" value="26" /></label>
+              <label><span id="nn-w-4-lbl">Economy &amp; Logistics</span><strong class="mono" id="nn-w-4-val">14</strong><input id="nn-w-4" type="range" min="0" max="60" step="1" value="14" /></label>
+              <label title="Fitness points per completed team capture, including recaptures. Holding a zone earns no additional capture bonus."><span id="nn-w-6-lbl">Zone capture</span><strong class="mono" id="nn-w-6-val">0</strong><input id="nn-w-6" type="range" min="0" max="150" step="1" value="0" /></label>
+              <label><span id="nn-w-5-lbl">Outright Win Bonus</span><strong class="mono" id="nn-w-5-val">80</strong><input id="nn-w-5" type="range" min="0" max="150" step="5" value="80" /></label>
+            </div>
+          </div>
+        </div>
+
+        <div class="nn-col">
+          <!-- Live Neural Activations -->
+          <div class="nn-section">
+            <div class="nn-sec-head">
+              <span id="nn-net-title">LIVE COMMANDER BRAIN (21 &rarr; H &rarr; 12 MLP)</span>
+              <span class="mono subtle" id="nn-net-rate">1 Hz Fog-Gated</span>
+            </div>
+            <canvas id="nn-net-canvas" width="380" height="224"></canvas>
+            <div id="nn-senses" class="sense-values mono"></div>
+            <div class="nn-intent mono" id="nn-intent">Click "Watch selected" to watch the Commander Network direct the entire army.</div>
+            <div class="nn-dispatch-log mono" id="nn-dispatch-log"></div>
+          </div>
+
+          <!-- Synaptic Weight Matrix Heatmap + Health Diagnostics -->
+          <div class="nn-section">
+            <div class="nn-sec-head">
+              <span>WEIGHT MATRIX HEATMAP (W1 &amp; W2)</span>
+              <span class="mono subtle" id="nn-weight-meta">-3.5 &larr; 0 &rarr; +3.5</span>
+            </div>
+            <canvas id="nn-weight-canvas" width="380" height="114"></canvas>
+            <div class="nn-weight-stats mono" id="nn-weight-stats"></div>
+          </div>
+
+          <!-- Sensor / Input Feature Importance -->
+          <div class="nn-section">
+            <div class="nn-sec-head">
+              <span>SENSOR IMPORTANCE (TOP INPUT WEIGHTS)</span>
+              <span class="mono subtle">L1 Synaptic Norm</span>
+            </div>
+            <div class="nn-importance-bars" id="nn-importance-bars"></div>
+          </div>
+
+          <!-- Evolution Hyperparameters & Scenario -->
+          <div class="nn-section">
+            <div class="nn-sec-head"><span>TRAINING SCENARIO &amp; HYPERPARAMETERS</span></div>
+            <div class="nn-select-grid">
+              <label>
+                <span>Scenario</span>
+                <select id="nn-scenario">
+                  <option value="0">3-Zone Skirmish (25s)</option>
+                  <option value="1">Theater Campaign (45s)</option>
+                </select>
+              </label>
+              <label>
+                <span>Hidden Neurons</span>
+                <select id="nn-hidden">
+                  <option value="8">8 (284 weights)</option>
+                  <option value="12" selected>12 (420 weights)</option>
+                  <option value="16">16 (556 weights)</option>
+                </select>
+              </label>
+              <label>
+                <span title="Candidate networks evaluated in each generation">Training population</span>
+                <select id="nn-pop">
+                  <option value="12">12</option>
+                  <option value="20" selected>20</option>
+                  <option value="32">32</option>
+                  <option value="48">48</option>
+                </select>
+              </label>
+              <label>
+                <span>Eval Duration</span>
+                <select id="nn-ticks">
+                  <option value="900">15s (900 ticks)</option>
+                  <option value="1500" selected>25s (1500 ticks)</option>
+                  <option value="2400">40s (2400 ticks)</option>
+                </select>
+              </label>
+            </div>
+            <fieldset class="eval-policy">
+              <legend>End each evaluation</legend>
+              <label><input type="checkbox" id="nn-full-match"> Play until match ends</label>
+              <small id="nn-end-note"></small>
+              <label><input type="checkbox" id="nn-match-end" checked> Stop when match ends</label>
+              <label id="nn-loss-row">Attack helicopter loss
+                <select id="nn-heli-end">
+                  <option value="0">Ignore losses</option>
+                  <option value="1">First starting helicopter lost</option>
+                  <option value="2">Last starting helicopter lost</option>
+                </select>
+              </label>
+
+            </fieldset>
+            <div class="nn-sliders compact">
+              <label><span>CPU Workers</span><strong class="mono" id="nn-workers-val">Auto</strong><input id="nn-workers" type="range" min="1" max="16" step="1" value="4" /></label>
+              <label><span>Elites Kept</span><strong class="mono" id="nn-elites-val">4</strong><input id="nn-elites" type="range" min="1" max="8" step="1" value="4" /></label>
+              <label><span>Mutation Rate</span><strong class="mono" id="nn-mut-rate-val">18%</strong><input id="nn-mut-rate" type="range" min="0.04" max="0.50" step="0.02" value="0.18" /></label>
+              <label><span>Mutation Strength (σ)</span><strong class="mono" id="nn-mut-sigma-val">0.30</strong><input id="nn-mut-sigma" type="range" min="0.05" max="0.80" step="0.01" value="0.30" /></label>
+            </div>
+          </div>
+
+          <!-- Export / Import Tiny Weights -->
+          <div class="nn-io-row">
+            <button id="nn-btn-export" type="button">Export JSON Weights</button>
+            <button id="nn-btn-import" type="button">Import JSON Weights</button>
+            <input id="nn-file-input" type="file" accept=".json,application/json" hidden />
+          </div>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Toast feedback -->
+  <div id="toast" hidden></div>
+
+  <!-- Bottom Tactical Dock: Minimap | Reinforcements & Orders | Selection Inspector -->
+  <footer id="hud-bottom">
+    <section class="panel minimap-panel">
+      <div class="panel-head">
+        <span id="radar-size">RADAR 1×1 km</span>
+        <span class="mono subtle" id="unit-counts">12 vs 12</span>
+      </div>
+      <canvas id="minimap" width="196" height="196" aria-label="Interactive tactical minimap"></canvas>
+    </section>
+
+    <section class="panel command-panel">
+      <div class="panel-head">
+        <span>REINFORCEMENTS <span class="req-badge">CP <strong id="req-blue">260</strong> <small id="credit-income"></small></span></span>
+        <div class="order-actions">
+          <button class="cmd-btn" id="cmd-attack" type="button" title="Attack-Move (F)">[F] Atk-Move</button>
+          <button class="cmd-btn" id="cmd-load" type="button" title="Transport: Load nearest Infantry (L)">[L] Load</button>
+          <button class="cmd-btn" id="cmd-unload" type="button" title="Transport: Drop Infantry (U)">[U] Unload</button>
+          <button class="cmd-btn" id="cmd-stop" type="button" title="Hold Position (X)">[X] Stop</button>
+        </div>
+      </div>
+
+      <div class="prod-grid">
+        <button class="prod-btn" data-kind="0" type="button">
+          <span class="hotkey">1</span>
+          <span class="prod-title">Tank</span>
+          <span class="prod-role">Dir. Armor</span>
+          <span class="prod-cost">160 CP · 72 km/h</span>
+        </button>
+        <button class="prod-btn" data-kind="1" type="button">
+          <span class="hotkey">2</span>
+          <span class="prod-title">Attack Heli</span>
+          <span class="prod-role">Air Gunship</span>
+          <span class="prod-cost">190 CP · 158 km/h</span>
+        </button>
+        <button class="prod-btn" data-kind="2" type="button">
+          <span class="hotkey">3</span>
+          <span class="prod-title">Transport Heli</span>
+          <span class="prod-role">4x Airlift</span>
+          <span class="prod-cost">120 CP · 187 km/h</span>
+        </button>
+        <button class="prod-btn" data-kind="3" type="button">
+          <span class="hotkey">4</span>
+          <span class="prod-title">Infantry</span>
+          <span class="prod-role">2.2× Capture</span>
+          <span class="prod-cost">75 CP · 4 km/h</span>
+        </button>
+        <button class="prod-btn" data-kind="4" type="button">
+          <span class="hotkey">5</span>
+          <span class="prod-title">Support Veh</span>
+          <span class="prod-role">Repair + Ammo</span>
+          <span class="prod-cost">110 CP · 45 km/h</span>
+        </button>
+        <button class="prod-btn" data-kind="5" type="button">
+          <span class="hotkey">6</span>
+          <span class="prod-title">Mobile AA</span>
+          <span class="prod-role">SAM + C-RAM</span>
+          <span class="prod-cost">155 CP · 72 km/h</span>
+        </button>
+        <button class="prod-btn" data-kind="6" type="button">
+          <span class="hotkey">7</span>
+          <span class="prod-title">Artillery</span>
+          <span class="prod-role">430m 155mm</span>
+          <span class="prod-cost">180 CP · 54 km/h</span>
+        </button>
+        <button class="prod-btn" data-kind="7" type="button">
+          <span class="hotkey">8</span>
+          <span class="prod-title">Stryker</span>
+          <span class="prod-role">Ground transport</span>
+          <span class="prod-cost">95 CP · 90 km/h</span>
+        </button>
+      </div>
+    </section>
+
+    <section class="panel inspector-panel">
+      <div class="panel-head">
+        <span id="sel-title">NO SELECTION</span>
+        <span class="mono subtle" id="sel-count"></span>
+      </div>
+      <div id="sel-body" class="sel-empty">
+        Left-click or drag box to select Vanguard units. Right-click to move or follow. Shift + right-click queues waypoints. Alt + right-click for attack, transport or resupply.
+      </div>
+    </section>
+  </footer>
+
+  <!-- Victory Overlay -->
+  <div id="victory-overlay" hidden>
+    <div class="victory-card">
+      <div class="victory-kicker" id="victory-reason">TOTAL DOMINATION</div>
+      <h1 id="victory-title">VANGUARD VICTORY</h1>
+      <p id="victory-stats"></p>
+      <div id="oracle-result" hidden></div>
+      <div id="restart-countdown" hidden>
+        <span role="status"></span>
+        <button id="stop-restarts" type="button">Stop auto-restart</button>
+      </div>
+      <button id="show-roster" class="primary-btn" type="button">Unit stats</button>
+      <button id="export-final" type="button" title="Download up to 10 minutes of JSON data for both factions, including hidden units">Export simulation</button>
+      <button type="button" class="copy-simulation" title="Copy up to 10 minutes of JSON for both sides, including hidden units" aria-live="polite">Copy simulation</button>
+      <button id="btn-play-again" type="button" class="primary-btn">Deploy New Battle</button>
+    </div>
+  </div>
+
+  <dialog id="copy-json" aria-label="Copy simulation">
+    <p>Clipboard access unavailable. Press ⌘C or Ctrl+C to copy the selected JSON.</p>
+    <textarea readonly wrap="off" aria-label="Simulation JSON"></textarea>
+    <form method="dialog"><button>Close</button></form>
+  </dialog>
+
+  <dialog id="final-roster">
+    <div class="dialog-head"><h2>Unit stats · All deployments</h2><form method="dialog"><button class="dialog-close" aria-label="Close">×</button></form></div>
+    <table><thead><tr><th>Unit</th><th>Type</th><th>Spawn</th><th>Dealt</th><th>Taken</th><th>Kills</th></tr></thead><tbody></tbody></table>
+  </dialog>
+  <!-- Help Modal -->
+  <dialog id="help-dialog">
+    <div class="dialog-head">
+      <h2>FRONTIER COMMAND — Tactical Field Manual</h2>
+      <button id="btn-close-help" type="button">&times;</button>
+    </div>
+    <div class="dialog-body">
+      <div class="manual-grid">
+        <div>
+          <h3>Unit Categories · Default preset</h3>
+          <ul>
+            <li><strong>Tank</strong> damage multipliers are 0.45× front, 1× side, 1.75× rear and 1.45× top. Tanks take <strong>50% less artillery damage</strong> on direct hits and splash damage, in addition to armor and cover.</li>
+            <li><strong>Attack Helicopter</strong> carries 2–4 air-to-ground missiles reserved for enemy tanks. Support vehicles replenish all three ammo pools.</li>
+            <li><strong>Stryker APC</strong> — Eight-wheel ground transport with a machine gun. Press <code>L</code> to collect infantry and <code>U</code> to unload.</li>
+            <li><strong>Transport Helicopter:</strong> Rapidly airlifts up to <strong>4 Infantry squads</strong> across terrain. Alt + right-click Infantry or press <code>L</code> to pick up; press <code>U</code> to deploy.</li>
+            <li><strong>Forests</strong> — Green circles provide 2× armor for all units inside, including aircraft.</li>
+            <li><strong>Cover</strong> — Right-click a red-roofed house with infantry to enter for 5× armor. Order a move to leave. Ground units route around trees, rocks and buildings. Off-road speed is one-third of road speed.</li>
+            <li><strong>Infantry squads</strong> attack ground units and capture zones at <strong>2.2× speed</strong> by default.</li>
+            <li><strong>Support Vehicle:</strong> Carries a finite <strong>100-unit supply cargo</strong> and serves one unit at a time within 16 m. Both units must stop to <strong>repair HP</strong> (green beam) and <strong>resupply ammo</strong> (gold beam). Empty trucks automatically return to HQ.</li>
+            <li><strong>HQ buyback:</strong> Once a unit leaves its base, returning within 65 m of its own HQ removes it and credits its commander <strong>⅓ of its cost</strong>. Passengers are also sold. HQ provides no repairs or ammunition.</li>
+            <li><strong>Mobile AA</strong> is the only unit that can damage attack and transport helicopters. Each eligible artillery shell has one interception chance, set to 20% by default in Settings → Mobile AA → Combat.</li>
+            <li><strong>155mm Artillery:</strong> Long-range (430m) high-arc indirect-fire howitzer launching heavy HE shells over hills onto zones &amp; armor.</li>
+          </ul>
+        </div>
+        <div>
+          <h3>Controls</h3>
+          <ul>
+            <li><strong>Left-Click / Drag:</strong> Select unit(s); double-click a tank or helicopter for its view. Drag to look around, R to recenter, Esc to return. Shift + double-click selects all friendly units of that type. Other types retain double-click group selection.</li>
+            <li><strong>Right-Click:</strong> Move on terrain or follow a unit. Shift + right-click adds waypoints on terrain or the minimap. Alt + right-click for attack, boarding, pickup or resupply. X stops following.</li>
+            <li><strong>WASD / Arrows:</strong> Pan camera &bull; <strong>Scroll:</strong> Zoom &bull; <strong>Q/E or Alt+Drag:</strong> Orbit.</li>
+            <li><strong>F:</strong> Attack-Move &bull; <strong>L:</strong> Load Nearest Infantry &bull; <strong>U:</strong> Unload Cargo &bull; <strong>X:</strong> Stop &bull; <strong>H:</strong> Focus HQ.</li>
+            <li><strong>1–8:</strong> Deploy reinforcements from West HQ &bull; <strong>Space:</strong> Pause.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

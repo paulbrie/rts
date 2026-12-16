@@ -1,0 +1,6 @@
+settings.sqlite*
+coordination.sqlite*
+/sim/target/
+.DS_Store
+.env
+.env.*
