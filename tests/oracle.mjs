@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import starter from '../web/src/oracle-starter.js';
 import {roster,actualMix,fit,predict,randomSource,unknown,validModel} from '../web/src/oracle-model.js';
 import {trainOracle} from '../web/src/oracle-training.js';
-import {createObserver} from '../web/src/oracle.js';
+import {createObserver,teamEstimates} from '../web/src/oracle.js';
 import {loadSimWasm} from '../web/src/wasm-bridge.js';
 import {defaults} from '../web/src/settings-schema.js';
 
@@ -29,6 +29,32 @@ const test=fit(train,[missed],92);
 assert.equal(test.validation.matrix[0][unknown],1);
 assert.equal(test.validation.correct,0);
 assert.deepEqual(test.weights,fit(train,train.slice(0,12),92).weights);
+
+// Distinct sightings in the same simulated second update both displays
+// without advancing the chart or accessing the post-match records.
+const counts=new Uint32Array(16);
+let seed=10;
+const observe=createObserver({exports:{
+  sim_match_seed:()=>seed,sim_oracle_counts:()=>0,memory:{buffer:counts.buffer}
+}});
+const frame=tickCount=>observe({tickCount,winner:-1},starter);
+assert.deepEqual(teamEstimates(frame(0)).map(t=>t.detail),['0/3 seen','0/3 seen']);
+counts[7]=2;
+assert.equal(teamEstimates(frame(2))[1].detail,'2/3 seen');
+assert.equal(frame(2),undefined);
+assert.equal(frame(3),undefined);
+counts[7]=8;
+counts[8]=10;
+const live=frame(4);
+assert.deepEqual(teamEstimates(live).map(t=>[t.team,t.estimate,t.actual]),[
+  ['Blue','Armor-heavy',undefined],['Red','Stryker-heavy',undefined]
+]);
+assert.ok(live.estimates.every(e=>e.series.length===1));
+assert.deepEqual(teamEstimates({...live,actual:[0,5]}).map(t=>t.actual),['Balanced','Support-heavy']);
+assert.ok(frame(60).estimates.every(e=>e.series.length===2));
+seed++;
+counts.fill(0);
+assert.ok(frame(60).estimates.every(e=>!e.n && e.series.length===1));
 
 const bytes=readFileSync(new URL('../web/sim.wasm',import.meta.url));
 const sim=await loadSimWasm('data:application/wasm;base64,'+bytes.toString('base64'));

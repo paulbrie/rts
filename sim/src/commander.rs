@@ -71,7 +71,7 @@ impl CommanderBrain {
         child
     }
 
-    /// Zero-allocation forward pass: 20 -> H (tanh) -> 12 (tanh).
+    /// Zero-allocation forward pass: 21 -> H (tanh) -> 12 (tanh).
     #[inline]
     pub fn forward(
         &self,
@@ -141,20 +141,27 @@ impl Default for CmdTelemetry {
 
 // Preserve the three objective channels of saved networks. Prefer each
 // seat's own objectives, cycling secured ones out for unresolved objectives.
-fn objectives(world:&World,faction:u8)->[usize;3] {
-    if NUM_ZONES==3 && world.commanders==1 {return [0,1,2];}
+fn objectives(world:&World,faction:u8)->[usize;NUM_ZONES] {
     let mut ids:[usize;NUM_ZONES]=std::array::from_fn(|i|i);
+    if NUM_ZONES==3 && world.commanders==1 {return ids;}
     ids.sort_unstable_by_key(|&i|{
         let z=&world.zones[i];
         (z.owner==faction as i8 && !z.contesting, i%world.commanders!=world.seat,
          !z.contesting, i)
     });
-    [ids[0],ids[1],ids[2]]
+    ids
 }
 
-/// Extract 20 Fog-of-War-gated theater intelligence sensors for `faction`.
+/// Extract the first set of 21 inputs for telemetry.
 /// Strictly honors Fog of War: only enemies actively spotted by `faction` are visible to the Commander!
 pub fn sense_commander(world: &World, faction: u8) -> ([f32; CMD_INPUTS], f32) {
+    let (inputs, spotted, _) = sense_all(world, faction, &objectives(world, faction));
+    (inputs, spotted)
+}
+
+fn sense_all(world: &World, faction: u8, slots: &[usize; NUM_ZONES])
+    -> ([f32; CMD_INPUTS], f32, [f32; NUM_ZONES])
+{
     let f = faction as usize;
     let ef = 1 - f;
     let dir_flip = if faction == FACTION_BLUE { 1.0_f32 } else { -1.0_f32 };
@@ -248,7 +255,7 @@ pub fn sense_commander(world: &World, faction: u8) -> ([f32; CMD_INPUTS], f32) {
         0.0
     };
 
-    let slots=objectives(world,faction);
+    let pressure = std::array::from_fn(|z| ((zone_enemy[z] - zone_friend[z]) / 5.0).clamp(-1.0, 1.0));
     let inputs = [
         score_diff,
         req_norm,
@@ -257,9 +264,9 @@ pub fn sense_commander(world: &World, faction: u8) -> ([f32; CMD_INPUTS], f32) {
         (world.zones[slots[0]].progress * dir_flip).clamp(-1.0, 1.0),
         (world.zones[slots[1]].progress * dir_flip).clamp(-1.0, 1.0),
         (world.zones[slots[2]].progress * dir_flip).clamp(-1.0, 1.0),
-        ((zone_enemy[slots[0]] - zone_friend[slots[0]]) / 5.0).clamp(-1.0, 1.0),
-        ((zone_enemy[slots[1]] - zone_friend[slots[1]]) / 5.0).clamp(-1.0, 1.0),
-        ((zone_enemy[slots[2]] - zone_friend[slots[2]]) / 5.0).clamp(-1.0, 1.0),
+        pressure[slots[0]],
+        pressure[slots[1]],
+        pressure[slots[2]],
         (my_armor * inv_my * 3.0).min(1.0) * 2.0 - 1.0,
         (my_air * inv_my * 3.0).min(1.0) * 2.0 - 1.0,
         (my_inf * inv_my * 2.5).min(1.0) * 2.0 - 1.0,
@@ -273,12 +280,12 @@ pub fn sense_commander(world: &World, faction: u8) -> ([f32; CMD_INPUTS], f32) {
         recently_hit * inv_my,
     ];
 
-    (inputs, enemy_spotted)
+    (inputs, enemy_spotted, pressure)
 }
 
 /// Execute one strategic command cycle of the Tiny Commander Network for `faction`.
 /// Outputs control:
-/// - Zone focus allocation across Alpha / Bravo / Charlie
+/// - Weighted allocation across every zone
 /// - Operational posture (Aggression & Logistics/Resupply breakoff discipline)
 /// - Reinforcement procurement across all 7 unit categories
 pub fn apply_commander_nn(
@@ -287,15 +294,34 @@ pub fn apply_commander_nn(
     brain: &CommanderBrain,
     record_telemetry: bool,
 ) {
-    let (inputs, spotted_enemies) = sense_commander(world, faction);
+    let slots = objectives(world, faction);
+    let (inputs, spotted_enemies, pressure) = sense_all(world, faction, &slots);
     let mut hidden = [0.0_f32; CMD_MAX_HIDDEN];
     let mut out = [0.0_f32; CMD_OUTPUTS];
     brain.forward(&inputs, &mut hidden, &mut out);
 
-    let slots=objectives(world,faction);
-    let mut channels=[0,1,2];
-    channels.sort_by(|&a,&b|out[b].total_cmp(&out[a]));
-    let zone_order=channels.map(|i|slots[i]);
+    // Reuse the same three learned focus outputs for successive groups of
+    // objectives. Only the first pass drives the non-zone outputs. Wrap the
+    // last partial group for context without counting any zone twice.
+    let mut weights = [0.; NUM_ZONES];
+    for start in (0..NUM_ZONES).step_by(3) {
+        let mut group = out;
+        if start != 0 {
+            let mut local = inputs;
+            let sign = if faction == FACTION_BLUE { 1. } else { -1. };
+            for j in 0..3 {
+                let z = slots[(start + j) % NUM_ZONES];
+                local[4+j] = (world.zones[z].progress * sign).clamp(-1., 1.);
+                local[7+j] = pressure[z];
+            }
+            brain.forward(&local, &mut [0.; CMD_MAX_HIDDEN], &mut group);
+        }
+        for (j, &z) in slots[start..].iter().take(3).enumerate() {
+            weights[z] = (2. * group[j]).exp();
+        }
+    }
+    let mut zone_order = slots;
+    zone_order.sort_by(|&a,&b|weights[b].total_cmp(&weights[a]));
     let primary_z = zone_order[0];
     let secondary_z = zone_order[1];
 
@@ -311,7 +337,7 @@ pub fn apply_commander_nn(
         purchased_kind=purchase;
     } else if world.count_faction_units(faction) < faction_limit() - 2 {
         let policy = crate::ai::PurchasePolicy::new(&counts);
-        let opening = policy.opening(world.requisition[faction as usize], Some(&out[5..]));
+        let opening = policy.opening(world, faction, Some(&out[5..]));
         // Do not accumulate empty transports when an automatic pickup is already available.
         let spare_transport = (0..MAX_UNITS).any(|i| world.units.alive[i]
             && world.units.faction[i]==faction && world.units.kind[i].is_transport()
@@ -371,7 +397,7 @@ pub fn apply_commander_nn(
     let standoff_shift = (1.0 - (aggression * 0.5 + 0.5)) * 42.0;
 
     // 4. Issue operational orders down the chain of command
-    let mut squad_idx = 0usize;
+    let mut pool = crate::allocation::Pool::new();
     for i in 0..MAX_UNITS {
         if !world.units.alive[i]
             || world.units.faction[i] != faction
@@ -436,48 +462,20 @@ pub fn apply_commander_nn(
             }
             UnitKind::TransportHeli | UnitKind::Stryker => {
                 if world.units.cargo_count[i] > 0 {
-                    if world.units.order[i] != OrderKind::UnloadAt {
-                        // Drop airlifted infantry on the highest-priority zone we don't yet own
-                        let drop_z = if world.zones[primary_z].owner != faction as i8 {
-                            primary_z
-                        } else {
-                            secondary_z
-                        };
-                        world.units.order[i] = OrderKind::UnloadAt;
-                        world.units.order_x[i] =
-                            clamp_world(world.zones[drop_z].x + world.rng.range(-18.0, 18.0));
-                        world.units.order_z[i] =
-                            clamp_world(world.zones[drop_z].z + world.rng.range(-18.0, 18.0));
-                    }
+                    if world.units.unload_ticks[i]==0 { pool.add(i); }
                 } else if matches!(world.units.order[i],OrderKind::Idle|OrderKind::Move|OrderKind::AttackMove) {
                     world.assign_pickup(i,360.);
                 }
             }
             UnitKind::Tank | UnitKind::AttackHeli | UnitKind::Infantry => {
-                // Allocate ~60% to primary objective, ~30% to secondary, ~10% to tertiary/flank
-                let target_z = match squad_idx % 5 {
-                    0 | 1 | 2 => primary_z,
-                    3 => secondary_z,
-                    _ => zone_order[2],
-                };
-                squad_idx += 1;
-
-                // Re-direct idle units or units far from the Commander's chosen sector
-                let zx = clamp_world(world.zones[target_z].x + own_side * standoff_shift);
-                let zz = world.zones[target_z].z;
-                let d_order = ((world.units.order_x[i] - zx).powi(2) + (world.units.order_z[i] - zz).powi(2)).sqrt();
-                if world.units.order[i] == OrderKind::Idle || d_order > 145.0 {
-                    let spread = if kind == UnitKind::AttackHeli { 36.0 } else { 24.0 };
-                    world.units.order[i] = OrderKind::AttackMove;
-                    world.units.order_x[i] = clamp_world(zx + world.rng.range(-spread, spread));
-                    world.units.order_z[i] = clamp_world(zz + world.rng.range(-spread, spread));
-                }
+                pool.add(i);
             }
             UnitKind::AntiAir => {
                 let aa_x = clamp_world(world.zones[primary_z].x + own_side * (72.0 + standoff_shift * 0.7));
                 let aa_z = world.zones[primary_z].z;
                 let d_order = ((world.units.order_x[i] - aa_x).powi(2) + (world.units.order_z[i] - aa_z).powi(2)).sqrt();
-                if world.units.order[i] == OrderKind::Idle || d_order > 130.0 {
+                if world.zone_assignment[i] as usize != primary_z || d_order > 130.0 {
+                    world.zone_assignment[i] = primary_z as u8;
                     world.units.order[i] = OrderKind::AttackMove;
                     world.units.order_x[i] = clamp_world(aa_x + world.rng.range(-18.0, 18.0));
                     world.units.order_z[i] = clamp_world(aa_z + world.rng.range(-30.0, 30.0));
@@ -487,7 +485,8 @@ pub fn apply_commander_nn(
                 let art_x = clamp_world(world.zones[primary_z].x + own_side * (245.0 + standoff_shift * 0.5));
                 let art_z = world.zones[primary_z].z;
                 let d_order = ((world.units.order_x[i] - art_x).powi(2) + (world.units.order_z[i] - art_z).powi(2)).sqrt();
-                if world.units.order[i] == OrderKind::Idle || d_order > 160.0 {
+                if world.zone_assignment[i] as usize != primary_z || d_order > 160.0 {
+                    world.zone_assignment[i] = primary_z as u8;
                     world.units.order[i] = OrderKind::AttackMove;
                     world.units.order_x[i] = clamp_world(art_x + world.rng.range(-20.0, 20.0));
                     world.units.order_z[i] = clamp_world(art_z + world.rng.range(-42.0, 42.0));
@@ -496,6 +495,7 @@ pub fn apply_commander_nn(
         }
     }
 
+    pool.dispatch(world, &zone_order, &weights, own_side * standoff_shift);
     world.log_orders(faction, [primary_z, secondary_z], Some(aggression), purchased_kind);
     if record_telemetry {
         world.cmd_telemetry.enabled = 1.0;

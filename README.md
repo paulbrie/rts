@@ -8,13 +8,19 @@ A real-time combined-arms 3D strategy game with:
 1. **Tank (`1`, 160 CP)** — Heavy armored anti-ground vehicle with independently rotating turret & splash-damage cannon.
 2. **Attack Helicopter (`2`, 190 CP)** — High-speed gunship firing anti-armor rockets and autocannon bursts; rearm at Support Vehicles.
 3. **Transport Helicopter (`3`, 120 CP)** — Airlifts up to **4 Infantry squads** rapidly across terrain (`L` to airlift nearest infantry, `U` to unload, or Alt + right-click infantry/transport).
-4. **Infantry Squad (`4`, 75 CP)** — **2.2× zone capture speed** and ground attacks only. Can board Transport Helicopters.
+4. **Infantry Squad (`4`, 75 CP)** — **2.2× zone capture speed** and ground attacks only. Squads start aboard a Stryker or transport helicopter. Reinforcements use spare seats at HQ. With no seat, the commander buys a Stryker with the squad (170 CP total by default), or a missing transport required by Always 1. Both units count toward the cap. The infantry button shows the combined cost or the existing carrier ID. Select the carrier and press **U** to unload.
 5. **Support Vehicle (`5`, 110 CP)** — Serves one unit at a time within 16 m by default. Automatically **repairs HP** (green beam) and **resupplies ammo** (gold beam) to nearby ground and air units.
 6. **Mobile AA** — The only unit that can damage attack and transport helicopters, including during landing and unloading.
 
 ## Battlefields and AI teams
 
-In **Commander orders → Match setup**, select **Battlefield** and **AI teams** independently. Click **Start new match** to apply the lineup. Changing the battlefield size reloads the page and sets the training map. Pause training and let any exam finish before switching sizes.
+Open **Map & seed** in the top bar to preview all three sizes. Enter a whole number from 0 through 4294967295, use **Shuffle**, or pick one of six recent maps. **Use live map** restores the current selection. **Play this map** starts a new battle with the live teams. Closing the dialog keeps any draft for this tab and resumes the current battle.
+
+To change the lineup too, switch to **AI teams** or open **Match setup** on the right. Choose the commanders and click **Start new match**. That applies the selected map and lineup and enables Blue AI.
+
+The address includes the live map and seed. Bookmark [a large map with seed 424242](http://127.0.0.1:4173/?map=3&seed=424242) or copy the address of your own. The link recreates the initial geography. Presets and controllers are separate, and match progress is not included. Opening the game without a seed rolls a new one.
+
+**Restart** replays the live map. Changing size reloads the page and sets the training map size. Pause training and wait for any exam or Oracle run to finish first. Training continues to vary the seed across generations.
 
 | Battlefield | Capture zones | AI teams |
 | --- | --- | --- |
@@ -24,19 +30,27 @@ In **Commander orders → Match setup**, select **Battlefield** and **AI teams**
 
 Each commander can use a different saved network or the built-in script. Teammates share HQ, credits, purchase rules, score, visibility and the preset's unit limit. Starting units are distributed in rotation. Commanders take turns buying units and direct their own reinforcements. After five seconds without a purchase, the next commander gets a turn. **Commander orders** shows separate histories. In **Live units**, Cmd 1, 2 or 3 identifies the assigned commander. The AI team modes run locally.
 
-Saved commander networks keep their three objective inputs and outputs. On larger maps or with teammates, those slots prioritize unresolved objectives and each commander's assigned zones. The orders panel shows their actual names.
+Each commander scores all 3, 5 or 7 capture zones. Existing commander networks evaluate successive groups of three using their learned focus outputs. The first group also controls the remaining decisions. The strongest two priorities appear in the log. Scripted commanders use their own zone weights.
+
+**Commander orders** shows live counts for A through G under each commander. A number counts units assigned to that zone, including those still traveling or holding their position. A zero means no current assignment. Hover a count for the full zone name and total. Each deployment appears at most once. Manual orders, independent scripts or pilots, passengers, supply trips and units leaving the map are excluded. Simulation exports include each unit's `assignedZone`.
+
+The commander distributes available tanks, infantry and attack helicopters by relative zone weight. Whole-unit quotas allow a commander to split even a small group or concentrate on one zone. Existing assignments stay put while their quota permits. Other roles keep their specialized orders and count when explicitly assigned to a zone. The same allocation code runs in training, exams and live matches.
 
 ## Live battle controls
 
-In **Commander orders** on the right, choose **Scripted**, **Current champion**, or a saved commander version for each side. Changes take effect in the current battle. Blue also offers **Manual**. Selecting the champion takes a snapshot so ongoing training does not change the choice during repeat battles.
+Use **Orders** to show or hide the commander panel and unit lists. In **Commander orders**, choose **Scripted**, **Current champion**, or a saved commander version for each side. Changes take effect in the current battle. Blue also offers **Manual**. Selecting the champion takes a snapshot so ongoing training does not change the choice during repeat battles.
 
-Turn on **Auto-restart** to start a fresh map five seconds after each result. The next battle keeps the live lineup and speed. Pending **Match setup** edits take effect when you click **Start new match**. Open **Unit stats** to pause the countdown or click **Stop auto-restart** to stay on the result.
+Turn on **Auto-restart** to start a fresh map five seconds after each result. Select **Keep seed on auto-restart** to replay the same map instead. The next battle keeps the live lineup and speed. Pending **Match setup** edits take effect when you click **Start new match**. Open **Unit stats** to pause the countdown or click **Stop auto-restart** to stay on the result.
+
+Use the speed dropdown to select 1× through 16× directly. The **•••** menu contains sound, help, simulation export, clipboard copy and performance information. The Neural Lab remembers its open state. Its section buttons jump directly to training setup, training controls, exams, results, rewards and parameters.
 
 ## Oracle doctrine classifier
 
-Open **Neural Lab → Oracle** to see both teams’ estimates. Each team remembers a deployment once, when that team first spots it. Slot reuse counts as a new deployment. Spectator fog and unit selection do not change Oracle’s inputs. Oracle has no control over Atlas, purchases, or units.
+**Oracle Live** in the battle sidebar updates on the first frame after a new sighting. Blue shows Red’s estimate of Blue’s composition. Red shows Blue’s estimate of Red. The counter tracks progress toward three unique sightings, then changes to the leading class probability. Click the panel to open **Neural Lab → Oracle** for all probabilities, sighting counts, confidence history and version selection.
 
-The model estimates **unit composition**. The seven specialist groups are tanks, helicopters (both types), infantry, artillery, support vehicles, Mobile AA and Strykers. A group needs a unique lead and at least 40% of all deployments to count as heavy. Other mixes count as Balanced. Oracle shows Unknown below three observations or 45% model confidence. The result screen compares estimates with all deployments, including losses, only after the match ends.
+Each team remembers a deployment once, when that team first spots it. Slot reuse counts as a new deployment. Spectator fog and unit selection do not change Oracle’s inputs. Oracle has no control over Atlas, purchases, or units.
+
+The model estimates **unit composition**. The seven specialist groups are tanks, helicopters (both types), infantry, artillery, support vehicles, Mobile AA and Strykers. A group needs a unique lead and at least 40% of all deployments to count as heavy. Other mixes count as Balanced. Oracle shows Unknown below three observations or 45% model confidence. The result screen compares estimates with all deployments, including losses, only after the match ends. Press Esc to inspect the battlefield, then select **View match results** to return. Auto-restart pauses during inspection.
 
 **Train new version** runs in its own worker. The game generates fixed ten-unit teams with no reinforcements, plus 1,400 independent synthetic compositions to help the network learn varied team sizes. One quarter of maps and the latest saved commander, if available, are held out for validation. Accuracy and the confusion matrix use only simulated sightings, at 30, 60, 120 and 180 seconds. Each team contributes one estimate per reached checkpoint. Unknown counts as a miss. Estimates from the same match are correlated.
 
@@ -44,7 +58,9 @@ The starter is included with the game. New versions and the selected version are
 
 ## Unit view and training
 
-Select one unit to isolate its sight on the battlefield and minimap. Click **Unit sight ×** to return to the shared view. Group selection also restores shared vision. Status labels show current activity. **Escape** covers a withdrawal or a trip back for supplies.
+Use **Neural Lab → Train → Reset current** to restart only the selected population. **Reset all training…** stops active training and resets the commander and all eight unit populations across presets in the current browser and game origin. It clears unsaved checkpoints and exam results. Tuning preferences, named networks, Oracle versions, saved matchup choices and training history remain available. Previously opened tabs running older code need a refresh to display the reset.
+
+Select one unit to isolate its sight on the battlefield and minimap. Click **Sight ×** to return to the shared view. Group selection also restores shared vision. Status labels show current activity. **Escape** covers a withdrawal or a trip back for supplies.
 
 **Auto-tune mutations** is enabled separately for each trainer by default. After six generations without a new champion, it increases mutation strength by 0.12, then alternates with an eight percentage point rate increase at six-generation intervals. Low diversity can trigger a rate increase first. Automatic adjustments stop at strength 0.65 and rate 40%. A new champion restores the original settings. Moving either mutation slider switches to manual control.
 
@@ -77,7 +93,7 @@ cargo test --manifest-path sim/Cargo.toml
 
 ## Simulation settings
 
-Use Node 24 with built-in SQLite and run `node serve.mjs`. Open [Settings](http://127.0.0.1:4173/settings.html) from the game toolbar or Neural Lab. The server stores configuration versions and training summaries in `settings.sqlite` outside the web root. Set `RTS_DB` to use another database file.
+Use Node 24 with built-in SQLite and run `node serve.mjs`. Open [Settings](http://127.0.0.1:4173/settings.html) from the game toolbar. Use **Filter this section** to find a parameter by its name or group. The server stores configuration versions and training summaries in `settings.sqlite` outside the web root. Set `RTS_DB` to use another database file.
 
 - Choose a unit or **Match rules**, then edit a number or slider. Amber fields differ from the selected comparison version. The curved arrow restores a field's factory default.
 - Enter a new name in **Save as** or use **Duplicate**. **Save version** keeps the current active version unchanged. **Save & apply** activates the saved version. Select any previous version and use **Apply** to roll back.
@@ -99,15 +115,15 @@ Hold **Shift** and right-click terrain or the minimap to append waypoints. The c
 
 ## Network versions
 
-In Neural Lab, choose **CMD** or **Heli**, optionally enter a name, and use **Save Commander champion** or **Save Heli champion**. Each save creates a permanent numbered copy of that trainer's best weights in SQLite and selects it for testing. Names may repeat. These snapshots preserve the trained model and source settings revision. The browser still keeps separate working trainer checkpoints.
+In Neural Lab, select a role, optionally enter a name below the training controls, and save its champion. Each save creates a permanent numbered copy of that trainer's best weights in SQLite and selects it for testing. Names may repeat. These snapshots preserve the trained model and source settings revision. The browser still keeps separate working trainer checkpoints.
 
-The two **Test networks** menus are independent. Choosing a version switches that live pilot immediately if enabled. Choose **Current champion** to return to the trainer's best model. **Run Exam** evaluates the active tab's selection on five seeds with the current simulation settings. **Watch selected** runs the active mode. **Watch both live** starts a new battle with both selected networks. Saved versions are available across simulation presets, so you can test under different conditions. The selection persists in this browser. Saved-version exam summaries last for the session.
+Choose a saved version or the current champion under **Exam setup → Candidate**. This selection applies to the active role’s exam, watch and live deploy controls. The browser remembers each role’s selection. To watch commanders and unit networks together, set them in **Match setup → AI teams**.
 
 ## Exam setup
 
 In **Neural Lab → Exam setup**, choose **Training opponents** (default), **Match setup** (including pending edits), **Scripted**, or **Custom exam**. **Customize a copy** creates an editable lineup independent of training and live play. Choose team size, commanders, unit controllers, First buy and Always 1 for each side. The selected test network replaces Blue commander 1 or the selected Blue unit category. Explicit unit exam lineups use a battle even if the training scenario is a solo drill.
 
-**Exam map → Follow setup** uses the current battlefield, or the pending battlefield with Match setup. You can also select a different size just for the exam. The same lineup and map size apply to all five seeds. Expand the result to review the tested lineup. Consider **Play until match ends** on larger maps where units may still be traveling when a short test ends.
+**Exam map → Follow setup** uses the current battlefield, or the pending battlefield with Match setup. You can also select a different size just for the exam. The same lineup and map size apply to all five seeds. Leave **First exam seed** blank for the original test set, or enter a seed to run five consecutive maps, wrapping to zero after 4294967295. **Use live** copies only the seed. Select the same size as the live game to match its geography. Expand the result to review the tested lineup. Consider **Play until match ends** on larger maps where units may still be traveling when a short test ends.
 
 ## Forests
 

@@ -1,3 +1,6 @@
+import {trainingStore,resetKey} from './training-store.js';
+import {readZoneCounts} from './commander-orders.js';
+import {examSeed} from './map-picker.js';
 import {NUM_ZONES, MAP_NAME, MAP_KM, wasmUrl, ZONE_NAMES} from './battlefield.js';
 import {trainingPlan} from './training-plan.js';
 import {createOracle} from './oracle.js';
@@ -54,7 +57,7 @@ const MODE_META = {
   commander: {
     kicker: 'COMMANDER NEURAL LAB • ARMATA TINY-NET',
     title: 'Strategic Commander Brain',
-    netTitle: 'LIVE COMMANDER BRAIN (21 → H → 12 MLP)',
+    netTitle: 'COMMANDER · 21 → H → 12 · FIRST ZONE GROUP',
     netRate: '1 Hz Fog-Gated',
     canvasHeight: 258,
     inLabels: CMD_INPUT_LABELS,
@@ -168,7 +171,7 @@ for(const meta of Object.values(MODE_META)){
   meta.sliders.push({key:'wCapture',label:'Zone capture · pts each',min:0,max:150,step:1});
 }
 
-export function createNnLab({ library, libraryError, sim, camera, showToast, onPilotToggle, startMatch, endMatch }) {
+export function createNnLab({ mapPicker, library, libraryError, sim, camera, showToast, onPilotToggle, startMatch, endMatch }) {
   const drawer = document.getElementById('nn-lab-drawer');
   const toggleBtn = document.getElementById('btn-nn-lab');
   const expandBtn = document.getElementById('btn-expand-nn-lab');
@@ -308,14 +311,15 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
   let examRunning = false;
 
   // True multi-core Rust WASM Web Worker Pool!
-  const suffix = sim.preset.id === 1 ? '' : '_revision_'+sim.preset.id;
-  const CMD_STORAGE_KEY = 'frontier_cmd_nn_v1'+suffix;
-  let HELI_STORAGE_KEY = 'frontier_heli_nn_v1'+suffix;
+  const checkpoints=trainingStore(localStorage,sim.preset.id);
+  const resetAll=document.getElementById('reset-training');
+  const resetConfirm=document.getElementById('reset-confirm');
+  const resetState=document.getElementById('reset-state');
   const workerPool = createWorkerPool(sim.wasmModule,sim.preset.data);
   let run,review,lineup;
   const reports=trainingReports('frontier_reports_v1_'+sim.preset.id);
   function recordRun(mode, start=false) {
-    if (start) {run = crypto.randomUUID();review=batchReview(mode);}
+    if (start) {run = crypto.randomUUID();review=batchReview(mode);resetState.textContent='All presets in this browser';}
     const st = mode === 'commander' ? sim.readCmdTrainerStatus() : sim.readTrainerStatus();
     fetch('./api/settings', {
       method:'POST', headers:{'Content-Type':'application/json'},
@@ -352,16 +356,16 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
     if (expandBtn) expandBtn.textContent = isExpanded ? 'Compact ⤡' : 'Expand ⤢';
   }
 
-  const matchup=createMatchup(sim,library,size=>{
+  const matchup=createMatchup(sim,library,(size,seed)=>{
     cmdActiveInWorld=heliActiveInWorld=false;
     lastCmdSeq=-1;
     dispatchEntries.length=0;
     saveUiState();
     syncControlsForMode();
-    startMatch(size);
-  },endMatch,()=>!!trainingMode||examRunning);
+    startMatch(size,seed);
+  },endMatch,mapPicker);
   const opponents=createTrainingMatchup(sim.preset.id,library,matchup,syncControlsForMode);
-  const examSetup=createExamMatchup(sim.preset.id,library,matchup,opponents);
+  const examSetup=createExamMatchup(sim.preset.id,library,matchup,opponents,sim);
   const examDescription=document.getElementById('nn-exam-lineup');
   let activeExam,examPool,displayedExam;
   function prepareLineup(){
@@ -370,7 +374,7 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
   }
   const choices = {};
   const exams = new Map();
-  const selectors = Object.fromEntries(networkModes.map(m=>[m,document.getElementById(m==='commander'?'net-commander':'net-attack-heli')]));
+  const candidate=document.getElementById('exam-candidate');
   const saveNet = document.getElementById('net-save');
   const netName = document.getElementById('net-name');
   const note = document.getElementById('net-note');
@@ -384,30 +388,25 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
     deployed[mode]=selected(mode) || snapshotNetwork(sim,mode,networkDefaults[mode]);
     if(mode==='commander'){ lastCmdSeq=-1; dispatchEntries.length=0; }
   }
-  function refreshVersions(){
-    for(const mode of ['commander',pilot]){
-      const sel=selectors[mode];
-      const options=library.filter(n=>n.mode===mode).map(n=>{
-        const opt=new Option(title(n),n.id);
-        opt.title=n.created+' UTC · '+n.preset+' v'+n.presetVersion;
-        return opt;
-      });
-      sel.replaceChildren(new Option(networkDefaults[mode]+' · current champion',''),...options);
-      sel.value=String(selected(mode)?.id??'');
-    }
-  }
   function versionLabel(){
     const n=selected(activeMode);
+    const options=library.filter(item=>item.mode===activeMode).map(item=>{
+      const opt=new Option(title(item),item.id);
+      opt.title=item.created+' UTC · '+item.preset+' v'+item.presetVersion;
+      return opt;
+    });
+    candidate.replaceChildren(new Option(networkDefaults[activeMode]+' · current champion',''),...options);
+    candidate.value=String(n?.id??'');
+    candidate.title=title(n);
+    btnWatch.textContent=n?'Watch v'+n.version:'Watch champion';
+    btnWatch.title=title(n);
     examSetup.refresh(activeMode,examRunning,n?networkLabel(n):'Champion');
-    selectors[activeMode].disabled=btnReset.disabled=examRunning;
+    candidate.disabled=btnReset.disabled=resetAll.disabled=examRunning;
     if(workersEl)workersEl.disabled=examRunning;
-    document.getElementById('pilot-name').textContent=networkNames[pilot];
     saveNet.textContent='Save '+(activeMode==='commander'?'Commander':UNIT_SHORT[pilotModes.indexOf(pilot)])+' champion';
     netName.placeholder='Network name (default '+networkDefaults[activeMode]+')';
     netName.value=drafts[activeMode]||'';
-    note.textContent=libraryError?'Version storage unavailable. Reload to retry.':
-      networkNames[activeMode]+' test · '+title(n)+(n?' · trained on '+n.preset+' v'+n.presetVersion:'')+
-      ' · '+(live(activeMode)?'Live':'Offline');
+    note.textContent=libraryError?'Version storage unavailable. Reload to retry.':'';
   }
   function choose(mode,id){
     choices[mode]=id;
@@ -416,9 +415,7 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
     saveUiState();
     updateUi();
   }
-  for(const mode of ['commander',pilot]){
-    selectors[mode].onchange=()=>choose(mode==='commander'?mode:pilot,Number(selectors[mode].value));
-  }
+  candidate.onchange=()=>choose(activeMode,Number(candidate.value));
   netName.oninput=()=>{ drafts[activeMode]=netName.value; };
   saveNet.onclick=async()=>{
     const mode=activeMode;
@@ -431,24 +428,10 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
       opponents.refresh();
       drafts[mode]='';
       choose(mode,saved.id);
-      refreshVersions();
       showToast(networkNames[mode]+' saved · '+title(saved));
     } catch(e){ note.textContent=e.message; }
     finally {saveNet.disabled=false;}
   };
-  document.getElementById('net-pair').onclick=()=>{
-    matchup.clear();
-    sim.cmdTrainerWatchLive(true,Date.now()>>>0);
-    cmdActiveInWorld=heliActiveInWorld=true;
-    deploy('commander');
-    deploy(pilot);
-    camera.focus(-40,0,290);
-    syncControlsForMode();
-    notifyPilotState();
-    saveUiState();
-    showToast('Live · Commander '+title(selected('commander'))+' / '+networkNames[pilot]+' '+title(selected(pilot)));
-  };
-
   function populateSelect(sel, opts, currentVal) {
     const nodes = opts.map((o) => {
       const opt = document.createElement('option');
@@ -640,6 +623,7 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
 
   async function runParallelExam(mode, runs = 5) {
     if (examRunning) return;
+    const epoch=checkpoints.epoch;
     try{activeExam=examSetup.snapshot();}
     catch(err){showToast(err.message);return;}
     if(trainingMode) {
@@ -662,7 +646,6 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
       const test=selected(mode);
       const weights = test ? new Float32Array(test.weights) : sim.copyBestWeightsForExam(mode);
       examCfg.hiddenSize = test?.hidden ?? baseCfg.hiddenSize;
-      const baseSeed = mode === 'commander' ? 0xC00D0000 : 0xE4A10000;
       if(activeExam.km!==MAP_KM){
         const response=await fetch(wasmUrl(activeExam.km));
         if(!response.ok)throw Error('Cannot load the selected exam map.');
@@ -671,8 +654,7 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
       }
       const promises = [];
       for (let r = 0; r < runs; r++) {
-        const seedLo = (baseSeed + Math.imul(r + 1, 0x9E3779B9)) >>> 0;
-        const seedHi = (r + 1) >>> 0;
+        const {seedLo,seedHi}=examSeed(mode,r,activeExam.first);
         promises.push(
           (examPool??workerPool).enqueue({
             mode,
@@ -687,11 +669,13 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
         );
       }
       const settled = await Promise.all(promises);
+      if(epoch!==checkpoints.epoch)return;
       settled.sort((a, b) => a.idx - b.idx);
       const results=settled.map(s=>s.result);
       const st=summarizeExam(mode,results);
-      const {km,label,details}=activeExam;
-      exams.set(test?.id??mode,{...(test?st:{}),km,label,detailsText:details});
+      const {km,label,details,first}=activeExam;
+      const seeds=first==null?'Default seed set':Array.from({length:runs},(_,i)=>examSeed(mode,i,first).seedLo).join(', ');
+      exams.set(test?.id??mode,{...(test?st:{}),km,label,first,detailsText:details+'\nSeeds · '+seeds});
       if(!test){
         sim.applyParallelExamResults(mode,results);
         saveToLocalStorage(mode);
@@ -700,7 +684,7 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
       const ms = Math.round(performance.now() - t0);
 
       showToast(
-        `${networkNames[mode]} ${title(test)} exam (${runs} unseen seeds on ${Math.min(workerCount,runs)} cores in ${ms}ms): ${Math.round(st.examWinRate * 100)}% Win Rate`,
+        `${networkNames[mode]} ${title(test)} exam (${runs} seeds on ${Math.min(workerCount,runs)} cores in ${ms}ms): ${Math.round(st.examWinRate * 100)}% Win Rate`,
       );
     } catch (err) {
       showToast(`Exam failed: ${err.message}`);
@@ -827,18 +811,16 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
     heliActiveInWorld=false;
     pilot=mode;
     sim.selectPilot(pilotModes.indexOf(mode));
-    HELI_STORAGE_KEY='frontier_'+(mode==='attack-heli'?'heli':mode)+'_nn_v1'+suffix;
     const fresh=!loaded.has(mode);
     heliCfg=loaded.get(mode) || {...initialPilotConfig};
     loaded.set(mode,heliCfg);
     if(fresh){
-      const saved=JSON.parse(localStorage.getItem(HELI_STORAGE_KEY)||'null');
+      const saved=JSON.parse(localStorage.getItem(checkpoints.key(pilot))||'null');
       if(saved?.cfg) Object.assign(heliCfg,saved.cfg);
       sim.setTrainerConfig(heliCfg);
       if(saved) sim.restoreTrainerSnapshot(heliCfg.hiddenSize,saved);
       if(saved?.examLineup)exams.set(mode,saved.examLineup);
     }
-    refreshVersions();
     notifyPilotState();
   }
   document.getElementById('oracle-tab').addEventListener('click',()=>{
@@ -848,7 +830,20 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
       if(tab.querySelector('small').textContent==='ACTIVE')tab.querySelector('small').textContent='READY';
     }
   });
+  const tabList=document.querySelector('.nn-unit-tabs');
+  tabList.addEventListener('keydown',e=>{
+    if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;
+    e.preventDefault();
+    const tabs=Array.from(tabList.querySelectorAll('button'));
+    const pos=tabs.indexOf(e.target);
+    const next=e.key==='Home'?0:e.key==='End'?tabs.length-1:
+      (pos+(e.key==='ArrowLeft'?-1:1)+tabs.length)%tabs.length;
+    tabs[next].focus();
+  });
+  document.getElementById('training-map').textContent=MAP_NAME+' · '+NUM_ZONES+' zones · Training varies the seed each generation.';
   for (const tab of unitTabs) {
+    tab.title=tab.dataset.label;
+    tab.setAttribute('aria-label',tab.dataset.label);
     tab.addEventListener('click', () => {
       const unit=tab.dataset.unit;
       if(oracle.active){
@@ -873,11 +868,33 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
 
   const setOpen = (open) => {
     drawer.hidden = !open;
+    toggleBtn.setAttribute('aria-expanded',String(open));
+    try{localStorage.setItem('frontier_lab_open',open?'1':'0');}catch{}
     toggleBtn.classList.toggle('active', open);
     if (open) { oracle.render(); updateUi(); }
   };
+  for(const button of document.querySelectorAll('#lab-nav button')){
+    button.onclick=()=>{
+      const section=document.getElementById(button.dataset.jump);
+      if(section.matches('details'))section.open=true;
+      section.scrollIntoView({block:'start'});
+      section.tabIndex=-1;
+      section.focus({preventScroll:true});
+    };
+  }
+  drawer.addEventListener('keydown',e=>{
+    if(e.key==='Escape'&&!e.defaultPrevented){
+      e.preventDefault();setOpen(false);toggleBtn.focus();
+    }
+  });
+  document.getElementById('oracle-live').onclick=()=>{
+    const tab=document.getElementById('oracle-tab');
+    tab.click();
+    setOpen(true);
+    tab.focus();
+  };
   toggleBtn.addEventListener('click', () => setOpen(drawer.hidden));
-  closeBtn.addEventListener('click', () => setOpen(false));
+  closeBtn.addEventListener('click', () => {setOpen(false);toggleBtn.focus();});
   expandBtn?.addEventListener('click', () => {
     applyExpanded(!isExpanded);
     saveUiState();
@@ -1003,7 +1020,7 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
   btnWatch.addEventListener('click', () => {
     matchup.clear();
     if (activeMode === 'commander') {
-      sim.cmdTrainerWatchLive(heliActiveInWorld, Date.now() >>> 0);
+      sim.cmdTrainerWatchLive(heliActiveInWorld,sim.exports.sim_match_seed()>>>0);
       deploy('commander');
       if(heliActiveInWorld) deploy(pilot);
       cmdActiveInWorld = true;
@@ -1016,7 +1033,7 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
           : 'Live 3D Battle: Evolved Strategic Commander Network commanding Vanguard vs Crimson AI!',
       );
     } else {
-      sim.trainerWatchLive(heliCfg.scenario, Date.now() >>> 0);
+      sim.trainerWatchLive(heliCfg.scenario,sim.exports.sim_match_seed()>>>0);
       deploy(pilot);
       heliActiveInWorld = true;
       cmdActiveInWorld = false;
@@ -1037,6 +1054,50 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
     runParallelExam(activeMode, 5);
   });
 
+  function resetPopulations(){
+    if(trainingMode)stopParallelTraining();
+    oracle.stop();
+    exams.clear();
+    restoreMutation(cmdCfg);
+    const seed=()=>crypto.getRandomValues(new Uint32Array(1))[0];
+    sim.cmdTrainerReset(cmdCfg.hiddenSize,seed());
+    sim.setCmdTrainerConfig(cmdCfg);
+    // Unopened categories have no in-memory trainer to clear.
+    for(const [mode,cfg] of loaded){
+      restoreMutation(cfg);
+      sim.selectPilot(pilotModes.indexOf(mode));
+      sim.trainerReset(cfg.hiddenSize,seed());
+      sim.setTrainerConfig(cfg);
+    }
+    sim.selectPilot(pilotModes.indexOf(pilot));
+    if(cmdActiveInWorld)deploy('commander');
+    if(heliActiveInWorld)deploy(pilot);
+    dispatchEntries.length=0;
+    dispatchLogEl.replaceChildren();
+    lastCmdSeq=-1;
+    planBar.value=0;
+    planStatus.textContent='Ready for a new training run.';
+    syncControlsForMode();
+    updateUi();
+    resetState.textContent='Reset complete · 9 populations at Gen 0';
+    showToast('All training populations reset to generation 0');
+  }
+  resetAll.onclick=()=>{
+    resetConfirm.returnValue='cancel';
+    resetConfirm.showModal();
+  };
+  resetConfirm.onclose=()=>{
+    if(resetConfirm.returnValue!=='reset'||examRunning)return;
+    try{checkpoints.reset();}
+    catch{showToast('Could not save the reset. Training progress is unchanged.');return;}
+    resetPopulations();
+  };
+  window.addEventListener('storage',e=>{
+    if(e.key!==resetKey||!e.newValue||checkpoints.epoch===e.newValue)return;
+    checkpoints.sync();
+    resetPopulations();
+  });
+
   btnReset.addEventListener('click', () => {
     exams.delete(activeMode);
     restoreMutation(curCfg());
@@ -1046,13 +1107,13 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
     if (activeMode === 'commander') {
       sim.cmdTrainerReset(cmdCfg.hiddenSize, Date.now() >>> 0);
       sim.setCmdTrainerConfig(cmdCfg);
-      localStorage.removeItem(CMD_STORAGE_KEY);
+      localStorage.removeItem(checkpoints.key('commander'));
       dispatchEntries.length = 0;
       showToast('Reset Strategic Commander neural population');
     } else {
       sim.trainerReset(heliCfg.hiddenSize, Date.now() >>> 0);
       sim.setTrainerConfig(heliCfg);
-      localStorage.removeItem(HELI_STORAGE_KEY);
+      localStorage.removeItem(checkpoints.key(pilot));
       showToast('Reset unit population');
     }
     if(live(activeMode))deploy(activeMode);
@@ -1176,7 +1237,7 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
         const st = sim.readCmdTrainerStatus();
         const snap = sim.exportCmdTrainerSnapshot();
         localStorage.setItem(
-          CMD_STORAGE_KEY,
+          checkpoints.key('commander'),
           JSON.stringify({
             version: 3,
             hiddenSize: cmdCfg.hiddenSize,
@@ -1191,7 +1252,7 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
         const st = sim.readTrainerStatus();
         const snap = sim.exportTrainerSnapshot();
         localStorage.setItem(
-          HELI_STORAGE_KEY,
+          checkpoints.key(pilot),
           JSON.stringify({
             version: 3,
             hiddenSize: heliCfg.hiddenSize,
@@ -1219,7 +1280,7 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
   sim.setCmdTrainerConfig(cmdCfg);
   sim.setTrainerConfig(heliCfg);
   try {
-    const rawCmd = localStorage.getItem(CMD_STORAGE_KEY);
+    const rawCmd = localStorage.getItem(checkpoints.key('commander'));
     if (rawCmd) {
       const saved = JSON.parse(rawCmd);
       if(saved.examLineup)exams.set("commander",saved.examLineup);
@@ -1231,7 +1292,7 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
         if (gen > 0) restoredNotes.push(`CMD Gen ${gen}`);
       }
     }
-    const rawHeli = localStorage.getItem(HELI_STORAGE_KEY);
+    const rawHeli = localStorage.getItem(checkpoints.key(pilot));
     if (rawHeli) {
       const saved = JSON.parse(rawHeli);
       if(saved.examLineup)exams.set(pilot,saved.examLineup);
@@ -1270,7 +1331,6 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
     }
   } catch {}
 
-  refreshVersions();
   syncControlsForMode();
   notifyPilotState();
   if (restoredNotes.length > 0) {
@@ -1844,7 +1904,7 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
 
     if (isCmd) {
       if (!tele.enabled) {
-        intentEl.textContent = 'Click "Watch selected" or "Commander NN: ON" to inspect live strategic orders.';
+        intentEl.textContent = 'Use Watch or deploy the commander to inspect live orders.';
       } else {
         const z1 = ZONE_NAMES[tele.primaryZone] || 'BRAVO';
         const z2 = ZONE_NAMES[tele.secondaryZone] || 'ALPHA';
@@ -1855,7 +1915,7 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
         intentEl.textContent = `FOCUS ${z1} → ${z2} • ${posture} • Logi ${Math.round(logi * 100)}%${buyTxt}`;
       }
     } else if (!tele.enabled) {
-      intentEl.textContent = 'Click "Watch selected" or "Unit NN Pilot: ON" to inspect the live pilot.';
+      intentEl.textContent = 'Use Watch or deploy the selected pilot to inspect it.';
     } else {
       if(pilot!=='attack-heli'){
         intentEl.textContent=networkNames[pilot]+' #'+tele.inspectedUnitId+' · Bravo · '+Math.round(tele.inputs[2]*100)+' m'+(tele.inputs[2]>=1?'+':'');
@@ -1881,12 +1941,12 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
     const mins = Math.floor(hud.matchTime / 60);
     const secs = Math.floor(hud.matchTime % 60);
     const ts = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-    const z1 = ZONE_NAMES[cmdTele.primaryZone] || 'BRAVO';
-    const z2 = ZONE_NAMES[cmdTele.secondaryZone] || 'ALPHA';
+    const counts=readZoneCounts(sim);
+    const assignments=ZONE_NAMES.map((zone,i)=>zone[0]+' '+counts[i]).join(' · ');
     const aggr = cmdTele.outputs[3];
     const posture = aggr > 0.25 ? 'ASSAULT' : aggr < -0.25 ? 'HOLD' : 'ADVANCE';
     const buy = cmdTele.lastBuyKind >= 0 ? ` | BUY ${UNIT_NAMES[cmdTele.lastBuyKind]}` : '';
-    const msg = `${posture} ${z1}/${z2} (${cmdTele.spottedEnemies} contacts)${buy}`;
+    const msg = `${posture} · ${assignments} (${cmdTele.spottedEnemies} contacts)${buy}`;
     dispatchEntries.unshift({ ts, msg });
     if (dispatchEntries.length > 8) dispatchEntries.pop();
 
@@ -2039,11 +2099,11 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
     }
     if (exam?.examRuns > 0) {
       examEl.textContent = isCmd
-        ? `${title(test)} · EXAM (${exam.examRuns} unseen seeds): Win ${Math.round(exam.examWinRate * 100)}% • Zones ${exam.examAvgZones.toFixed(1)}/${km*2+1} • Lead ${exam.examScoreLead >= 0 ? '+' : ''}${Math.round(exam.examScoreLead)} • Force ${Math.round(exam.examAvgForceRatio * 100)}%`
-        : `${title(test)} · EXAM (${exam.examRuns} unseen seeds): Win ${Math.round(exam.examWinRate * 100)}% • Avg Fit ${exam.examAvgFitness.toFixed(1)} • ${pilot==='attack-heli'?'Kills':'Arrivals'} ${exam.examAvgKills.toFixed(2)} • Surv ${Math.round(exam.examAvgSurvival * 100)}%`;
+        ? `${title(test)} · EXAM (${exam.examRuns} seeds): Win ${Math.round(exam.examWinRate * 100)}% • Zones ${exam.examAvgZones.toFixed(1)}/${km*2+1} • Lead ${exam.examScoreLead >= 0 ? '+' : ''}${Math.round(exam.examScoreLead)} • Force ${Math.round(exam.examAvgForceRatio * 100)}%`
+        : `${title(test)} · EXAM (${exam.examRuns} seeds): Win ${Math.round(exam.examWinRate * 100)}% • Avg Fit ${exam.examAvgFitness.toFixed(1)} • ${pilot==='attack-heli'?'Kills':'Arrivals'} ${exam.examAvgKills.toFixed(2)} • Surv ${Math.round(exam.examAvgSurvival * 100)}%`;
       examEl.classList.add('has-result');
     } else {
-      examEl.textContent = 'No Exam yet — click "Run Exam (5 Seeds)" to test generalization on unseen battles.';
+      examEl.textContent = 'Run an exam to compare performance across five maps.';
       examEl.classList.remove('has-result');
     }
     renderExamSeeds(exam || {examRuns:0},test ? exam?.details : examArr,isCmd);
@@ -2082,7 +2142,7 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
     liveController(mode){return live(mode)?deployed[mode]:null;},
     champion(mode){
       if(!loaded.has(mode)){
-        const key='frontier_'+(mode==='attack-heli'?'heli':mode)+'_nn_v1'+suffix;
+        const key=checkpoints.key(mode);
         const saved=JSON.parse(localStorage.getItem(key)||'null');
         if(saved?.weights)return {mode,hidden:saved.hiddenSize,generation:saved.generation,
           weights:upgradeWeights(false,saved.hiddenSize,saved.weights)};
@@ -2099,6 +2159,7 @@ export function createNnLab({ library, libraryError, sim, camera, showToast, onP
         updateUi();
       }
     },
+    busy:()=>!!trainingMode||examRunning||oracle.busy,
     isOpen: () => !drawer.hidden,
     open: () => setOpen(true),
     reapplyLivePilots() {

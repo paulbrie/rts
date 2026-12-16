@@ -5,7 +5,7 @@
 <link rel="stylesheet" href="settings.css">
 </head><body>
 <header><div><small>FRONTIER COMMAND &nbsp; / &nbsp; SIMULATION</small><h1>Settings</h1></div>
-<div class="right"><span id="active"></span><a href="./">Launch game ↗</a></div></header>
+<div class="right"><span id="active"></span><a id="launch" href="./">Launch game →</a></div></header>
 <section id="controls">
 <label>Preset & version<select id="preset"></select></label>
 <label>Compare with<select id="compare"></select></label>
@@ -14,8 +14,9 @@
 <input type="file" hidden accept=".json" id="file">
 <button id="export">Export JSON</button>
 </section>
-<main><nav id="nav"></nav><article>
-<div class="title"><h2 id="title"></h2><button id="reset">Reset section</button></div>
+<main><nav aria-label="Settings categories"><div id="nav"></div></nav><article>
+<div class="title"><h2 id="title"></h2><div class="right"><input type="search" id="filter" aria-label="Filter this section" placeholder="Filter this section…" autocomplete="off"><button id="reset">Reset section</button></div></div>
+<p id="no-results" role="status" hidden>No matching parameters. <button id="clear-filter">Clear filter</button></p>
 <div id="fields"></div>
 </article></main>
 <footer><div><div role="status" id="message"></div><p>Apply sets the preset for new game tabs. Existing battles and training continue unchanged.</p></div>

@@ -2,6 +2,7 @@ import {UNIT_NAMES} from './wasm-bridge.js';
 import {rows,validate,upgradeMissileSettings} from './settings-schema.js';
 
 const el = id=>document.getElementById(id);
+el('launch').href='./'+location.search;
 const names = [...UNIT_NAMES.slice(0,7),'Match rules',UNIT_NAMES[7],'Training history'];
 const label = v=>v.name+' · v'+v.version;
 const message = text=>el('message').textContent=text;
@@ -86,6 +87,7 @@ function field(f){
   }
   const ref=node('span','vs '+display(reference().data[section][key]),'reference');
   const reset=node('button','↺');
+  reset.setAttribute('aria-label','Reset '+f.label);
   reset.title='Reset '+f.label+' to '+display(base.data[section][key])+' '+f.unit;
   row.title=reset.title;
   function sync(){
@@ -115,7 +117,29 @@ function field(f){
   row.append(title,slider,number,node('span',f.unit),ref,reset);
   return row;
 }
+function filterSection(){
+  const query=el('filter').value.trim().toLowerCase();
+  let group,match=false;
+  for(const row of el('fields').children){
+    if(row.matches('h3')){
+      group=row;
+      group.hidden=!!query;
+    }else if(row.matches('.field')){
+      const text=group.textContent+' '+row.querySelector('label').textContent;
+      row.hidden=!text.toLowerCase().includes(query);
+      if(!row.hidden){group.hidden=false;match=true;}
+    }else row.hidden=!!query;
+  }
+  el('no-results').hidden=!query||match;
+}
+el('filter').oninput=filterSection;
+el('clear-filter').onclick=()=>{
+  el('filter').value='';
+  filterSection();
+  el('filter').focus();
+};
 function render(){
+  el('filter').hidden=section===9;
   el('title').textContent=names[section];
   el('reset').hidden=section===9;
   const panel=el('fields');
@@ -127,7 +151,15 @@ function render(){
     if(i===0 || i===7)nav.append(node('small',i?'Simulation':'Units'));
     const btn=node('button',name,section===i?'selected':'');
     btn.id='tab'+i;
-    btn.onclick=()=>{section=i;render()};
+    if(section===i)btn.setAttribute('aria-current','page');
+    btn.onclick=()=>{
+      if(section!==i)el('filter').value='';
+      section=i;
+      render();
+      el('tab'+i).focus({preventScroll:true});
+      if(document.querySelector('article').getBoundingClientRect().top<0)
+        document.querySelector('article').scrollIntoView();
+    };
     nav.append(btn);
   });
   if(section===9){
@@ -177,6 +209,7 @@ function render(){
       }
     }
   }
+  filterSection();
   update();
 }
 function confirmEdit(text){

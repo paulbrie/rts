@@ -27,6 +27,7 @@ function readSnapshot(sim, hud) {
     const atHQ = Math.hypot(x - (faction ? HQ_X : -HQ_X), z) < 65;
     units.push({
       ...(readRecord?readRecord(ex.sim_record_id(id)):{}),
+      assignedZone:ZONE_NAMES[ex.sim_unit_zone(id)]??null,
       ...(sim.matchup?.[0]?.partners?.length?{commander:1+ex.sim_unit_commander(id)}:{}),
       id, spawnTick, team: TEAMS[faction], type: UNIT_NAMES[kind], airborne,
       x, y, z, vx, vz, speedKmh, limitKmh, accelerationMps2, yawDeg, radius,
@@ -77,7 +78,7 @@ export function createSimulationLog(sim,onSample) {
   let lastTick = -1;
   function record(hud, force = false) {
     const tick = hud.tickCount;
-    const currentSeed = sim.exports.sim_match_seed();
+    const currentSeed = sim.exports.sim_match_seed()>>>0;
     if (seed !== currentSeed || tick < lastTick) {
       samples = [];
       seed = currentSeed;

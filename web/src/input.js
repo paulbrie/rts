@@ -1,3 +1,4 @@
+import {MAP_KM} from './battlefield.js';
 // RTS Mouse & Keyboard controller: click/marquee selection, smart orders, airlift embark/unload, camera pan/orbit.
 
 import { projectToScreen } from './math.js';
@@ -276,7 +277,11 @@ export function setupInput({ canvas, marqueeEl, camera, sim, addPing, onModeChan
     { passive: false },
   );
 
+  window.addEventListener('blur',()=>keys.clear());
   window.addEventListener('keydown', (e) => {
+    if(e.defaultPrevented||e.ctrlKey||e.metaKey||e.altKey||canvas.ownerDocument?.querySelector('dialog[open]'))return;
+    if(e.code==='Space'&&e.target.closest?.('button,summary'))return;
+    if(e.repeat&&keys.has(e.code))return;
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
     if(camera.onboard){
       if(e.code==='Escape')onExitView();
@@ -304,7 +309,7 @@ export function setupInput({ canvas, marqueeEl, camera, sim, addPing, onModeChan
     } else if (e.code === 'KeyX') {
       sim.orderStop();
     } else if (e.code === 'KeyH') {
-      camera.focus(-165, 0, 210);
+      camera.focus(-165*MAP_KM, 0, 210*MAP_KM);
     } else if (e.code === 'Space') {
       e.preventDefault();
       const hud = sim.readHud();

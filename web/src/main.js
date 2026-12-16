@@ -1,3 +1,5 @@
+import {createMatchResults} from './match-results.js';
+import {createMapPicker,initialSeed,mapUrl} from './map-picker.js';
 import {MAP_KM, MAP_NAME, HQ_X, WASM_URL, ZONE_NAMES, fogCell} from './battlefield.js';
 import {createArmyGraph} from './army-value.js';
 import {createAutoRestart} from './auto-restart.js';
@@ -46,18 +48,19 @@ async function boot() {
 
   const res = await fetch('./api/active');
   if (!res.ok) throw Error('Cannot load settings. Start the game using node serve.mjs');
-  const sim = await loadSimWasm(WASM_URL,await res.json());
+  const sim = await loadSimWasm(WASM_URL,await res.json(),initialSeed(location.search));
   const rules = sim.preset.data[7];
   document.querySelectorAll('.settings-link').forEach(btn=>{
     btn.title = sim.preset.name + ' · v' + sim.preset.version;
-    btn.onclick = ()=>window.open('./settings.html','_blank','noopener');
+    btn.onclick = ()=>window.open('./settings.html'+location.search,'_blank','noopener');
   });
   document.querySelectorAll('.score-cap,.win-rule').forEach(el=>{
     el.textContent = el.textContent.replace('1000',rules.points).replace('ALL 3','ALL '+NUM_ZONES);
   });
   document.querySelectorAll('.prod-cost').forEach((el,i)=>{
     const unit = sim.preset.data[i===7?8:i];
-    el.textContent = unit.cost+' CP · '+Math.round(unit.speed*3.6)+' km/h';
+    el.textContent = unit.cost+' CP';
+    el.parentElement.title = Math.round(unit.speed*3.6)+' km/h';
   });
   document.getElementById('radar-size').textContent='RADAR '+MAP_NAME;
   const roles = document.querySelectorAll('.prod-role');
@@ -65,6 +68,7 @@ async function boot() {
   roles[7].textContent=rules.cargo+'× Ground transport';
   roles[3].textContent = Number(sim.preset.data[3].capture.toFixed(2))+'× Capture';
   roles[6].textContent = Math.round(sim.preset.data[6].groundRange)+'m 155mm';
+  for(const role of roles)role.parentElement.title=role.textContent+' · '+role.parentElement.title;
   const trails=createTrails();
   const graph=createArmyGraph(document.getElementById('army-value'));
   const simulationLog = createSimulationLog(sim,graph);
@@ -72,6 +76,7 @@ async function boot() {
   const audio = createAudio();
   const renderer = await createRenderer(canvas, sim.terrainHeight, sim.readObstacles(), (msg) => {
     statusEl.textContent = msg;
+    document.querySelector('#startup span').textContent=msg;
   }, rules.support);
 
   let renderedSeed=sim.exports.sim_match_seed();
@@ -90,38 +95,51 @@ async function boot() {
 
   const minimap = createMinimap(minimapCanvas, sim.terrainHeight, camera, sim, addPing);
   const library = await networks().catch(()=>null);
+  function startMap(km,seed){
+    if(km===MAP_KM)return restartMatch(seed);
+    // Carry playback and visibility across this size change only.
+    const url=mapUrl(location.href,km,seed);
+    try{
+      sessionStorage.setItem('frontier_resize',JSON.stringify({url:url.href,speedIdx,fogEnabled,muted:audio.isMuted()}));
+    }catch{}
+    location.assign(url);
+  }
+  const mapPicker=createMapPicker(sim,startMap,()=>nnLab.busy());
   const nnLab = createNnLab({
+    mapPicker,
     library:library || [], libraryError:!library,
     sim,
     camera,
     showToast,
-    startMatch: size => {
+    startMatch: (size,seed) => {
       roster.preferences.clear();
       setBlueAI(true);
-      if(size!==MAP_KM){
-        const url=new URL(location.href);
-        url.searchParams.set('map',size);
-        location.assign(url);
-        return;
-      }
-      restartMatch();
+      startMap(size,seed);
       showToast('Blue vs Red matchup started');
     },
     endMatch: () => {
       roster.preferences.clear();
       setBlueAI(false);
-      document.getElementById('btn-nn-lab').textContent='Neural Lab: All units';
+      document.getElementById('btn-nn-lab').title='Open Neural Lab';
       showToast('Blue returned to manual control · Red uses scripted AI');
     },
     onPilotToggle: ({ cmdOn, heliOn, matchup }) => {
       const btn = document.getElementById('btn-nn-lab');
-      if (matchup) btn.textContent='Neural Lab';
-      else if (cmdOn && heliOn) btn.textContent = 'Neural Lab: CMD + Unit [ON]';
-      else if (cmdOn) btn.textContent = 'Neural Lab: CMD [ON]';
-      else if (heliOn) btn.textContent = 'Neural Lab: Unit [ON]';
-      else btn.textContent = 'Neural Lab: All units';
+      btn.title=matchup?'AI matchup active':cmdOn&&heliOn?'Commander and unit networks active':
+        cmdOn?'Commander network active':heliOn?'Unit network active':'Open Neural Lab';
     },
   });
+  const orderPanel=document.getElementById('commander-orders');
+  const orderToggle=document.getElementById('orders-toggle');
+  function showOrders(open){
+    orderPanel.hidden=!open;
+    orderToggle.setAttribute('aria-expanded',String(open));
+    orderToggle.textContent=open?'Orders ▴':'Orders ▾';
+  }
+  const narrow=matchMedia('(max-width:675px)');
+  showOrders(!narrow.matches);
+  narrow.onchange=()=>showOrders(!narrow.matches);
+  orderToggle.onclick=()=>showOrders(orderPanel.hidden);
   const refreshOrders=createCommanderOrders(sim,nnLab,library||[],(side,choice,seat)=>{
     const blueControl=sim.exports.sim_commander_mode(0)!==0;
     nnLab.setCommander(side,choice,seat);
@@ -131,7 +149,7 @@ async function boot() {
   },showToast);
   const roster=createRoster(sim,nnLab,library||[],showToast);
   refreshOrders();
-  nnLab.open();
+  try{if(localStorage.getItem('frontier_lab_open')==='1')nnLab.open();}catch{}
 
   const cmdAttackBtn = document.getElementById('cmd-attack');
   const cmdUnloadBtn = document.getElementById('cmd-unload');
@@ -186,40 +204,37 @@ async function boot() {
   const btnRestart = document.getElementById('btn-restart');
   const btnPlayAgain = document.getElementById('btn-play-again');
   const helpDialog = document.getElementById('help-dialog');
-  const victoryOverlay = document.getElementById('victory-overlay');
 
   let speedIdx = 0;
   btnPause.addEventListener('click', () => {
     const h = sim.readHud();
     sim.setPaused(!h.paused);
   });
-  btnSpeed.addEventListener('click', () => {
-    speedIdx = (speedIdx + 1) % SPEED_STEPS.length;
-    const sp = SPEED_STEPS[speedIdx];
-    sim.setSpeed(sp);
-    btnSpeed.textContent = `${sp}x`;
-  });
+  for(const speed of SPEED_STEPS)btnSpeed.add(new Option(speed+'×',speed));
+  btnSpeed.onchange=()=>{
+    speedIdx=btnSpeed.selectedIndex;
+    sim.setSpeed(SPEED_STEPS[speedIdx]);
+  };
   const aiKey='frontier_blue_auto_'+sim.preset.id;
   try{
     const stored=localStorage.getItem(aiKey);
-    if(stored!==null || sim.matchup)setBlueAI(stored===null || stored==='1');
+    setBlueAI(stored===null ? !!sim.matchup||!!sim.readHud().aiBlueEnabled : stored==='1');
   }catch{}
   function setBlueAI(next) {
     try{localStorage.setItem(aiKey,next?'1':'0');}catch{}
     sim.setAiBlue(next);
-    btnAiBlue.textContent = next ? 'Auto-AI: ON' : 'Auto-AI: OFF';
+    btnAiBlue.setAttribute('aria-pressed',String(next));
     btnAiBlue.classList.toggle('active', next);
   }
   btnAiBlue.addEventListener('click', () => {
     const next = !sim.readHud().aiBlueEnabled;
     setBlueAI(next);
-    showToast(next ? 'Vanguard AI Commander enabled (AI vs AI)' : 'Manual Vanguard Command restored');
+    showToast(next ? 'Blue AI enabled' : 'Blue manual control restored');
   });
   const labelsButton=document.getElementById('btn-labels');
   let labelsOn=true;
   function setLabels(value){
     labelsOn=value;
-    labelsButton.textContent=value?'Pilots: ON':'Pilots: OFF';
     labelsButton.setAttribute('aria-pressed',String(value));
     labelsButton.classList.toggle('active',value);
     try{localStorage.setItem('frontier_pilot_labels',String(value));}catch{}
@@ -232,7 +247,6 @@ async function boot() {
     sim.exports.sim_show_routes(enabled?1:0);
     routesButton.classList.toggle('active',enabled);
     routesButton.setAttribute('aria-pressed',String(enabled));
-    routesButton.textContent=enabled?'Routes: ON':'Routes: OFF';
   }
   let routesOn=false;
   try {routesOn=localStorage.getItem('frontier_show_routes')==='1';} catch {}
@@ -251,15 +265,37 @@ async function boot() {
     }
     fogEnabled = !fogEnabled;
     sim.setFogEnabled(fogEnabled);
-    btnFog.textContent = fogEnabled ? 'Fog: ON' : 'Fog: OFF';
     btnFog.classList.toggle('active', fogEnabled);
     showToast(fogEnabled ? 'Fog of War enabled — scout to spot enemies' : 'Fog of War revealed (Observer View)');
   });
-  btnMute.addEventListener('click', () => {
-    const m = audio.toggleMute();
-    btnMute.textContent = m ? 'SFX: OFF' : 'SFX: ON';
+  function updateSound(){
+    btnMute.textContent=audio.isMuted()?'Sound off':'Sound on';
+    btnMute.setAttribute('aria-pressed',String(!audio.isMuted()));
+  }
+  updateSound();
+  btnMute.onclick=()=>{audio.toggleMute();updateSound();};
+  try{
+    const previous=JSON.parse(sessionStorage.getItem('frontier_resize'));
+    sessionStorage.removeItem('frontier_resize');
+    if(previous?.url===location.href){
+      if(SPEED_STEPS[previous.speedIdx]){
+        btnSpeed.selectedIndex=previous.speedIdx;
+        btnSpeed.onchange();
+      }
+      fogEnabled=previous.fogEnabled!==false;
+      sim.setFogEnabled(fogEnabled);
+      if(audio.isMuted()!==previous.muted)btnMute.click();
+    }
+  }catch{}
+  const menu=document.getElementById('tools-menu');
+  document.addEventListener('click',e=>{if(!menu.contains(e.target))menu.open=false;});
+  document.addEventListener('keydown',e=>{
+    if(e.key!=='Escape'||document.querySelector('dialog[open]'))return;
+    if(menu.open){
+      menu.open=false;menu.querySelector('summary').focus();e.preventDefault();
+    }
   });
-  btnHelp.addEventListener('click', () => helpDialog.showModal());
+  btnHelp.onclick=()=>{menu.open=false;helpDialog.showModal();};
   document.getElementById('btn-close-help').addEventListener('click', () => helpDialog.close());
 
   for (const id of ['export-simulation', 'export-final']) {
@@ -273,55 +309,57 @@ async function boot() {
   const copyField = copyDialog.querySelector('textarea');
   copyDialog.onclose = () => { copyField.value = ''; };
   for (const button of document.querySelectorAll('.copy-simulation')) {
+    const label=button.querySelector('span')||button;
     let reset;
     button.onclick = async () => {
       clearTimeout(reset);
       button.disabled = true;
-      button.textContent = 'Copying…';
+      label.textContent = 'Copying…';
       try {
         const json = JSON.stringify(simulationLog.exportData());
         try {
           await navigator.clipboard.writeText(json);
-          button.textContent = 'Copied ✓';
+          label.textContent = 'Copied ✓';
         } catch {
           copyField.value = json;
           copyDialog.showModal();
           copyField.focus();
           copyField.select();
-          button.textContent = 'Copy simulation';
+          label.textContent = 'Copy simulation';
         }
       } catch {
-        button.textContent = 'Copy failed';
+        label.textContent = 'Copy failed';
       } finally {
         button.disabled = false;
-        reset = setTimeout(() => { button.textContent = 'Copy simulation'; }, 2200);
+        reset = setTimeout(() => { label.textContent = 'Copy simulation'; }, 2200);
       }
     };
   }
 
-  const restartMatch = () => {
-    autoRestart.reset();
+  const restartMatch = (seed=sim.exports.sim_match_seed()>>>0) => {
+    results.reset();
     exitView();
     const wasAi = sim.readHud().aiBlueEnabled;
     trails.reset();
     pings.length=0;
     accumulator=0;
     input.setSpecialMode(null);
-    sim.init(Date.now() >>> 0);
+    sim.init(seed);
     sim.setAiBlue(wasAi);
     sim.setFogEnabled(fogEnabled);
     sim.setSpeed(SPEED_STEPS[speedIdx]);
     nnLab.reapplyLivePilots();
     roster.preferences.restore();
     lastRefundCount = 0;
-    victoryOverlay.hidden = true;
     camera.focus(-95*MAP_KM, 10, 235*MAP_KM);
-    showToast('New battle deployed — '+MAP_NAME+' hills theater: Capture all '+NUM_ZONES+' zones or reach '+rules.points+' points!');
+    showToast(MAP_NAME+' · Seed '+seed+' · Capture all '+NUM_ZONES+' zones or reach '+rules.points+' VP');
   };
+  const nextBattle=()=>restartMatch(mapPicker.nextSeed());
   const autoRestart=createAutoRestart(document.getElementById('auto-restart'),
-    document.getElementById('restart-countdown'),restartMatch,sim.preset.id);
-  btnRestart.addEventListener('click', restartMatch);
-  btnPlayAgain.addEventListener('click', restartMatch);
+    document.getElementById('restart-countdown'),nextBattle,sim.preset.id);
+  const results=createMatchResults(autoRestart,rules.points,NUM_ZONES);
+  btnRestart.addEventListener('click', ()=>restartMatch());
+  btnPlayAgain.addEventListener('click', nextBattle);
 
   // Command buttons
   cmdAttackBtn.addEventListener('click', () => input.setSpecialMode('attack'));
@@ -342,16 +380,38 @@ async function boot() {
 
   // Reinforcement production buttons
   const prodBtns = [...document.querySelectorAll('.prod-btn')];
+  const infantryBtn=prodBtns[3];
+  const infantryTitle=infantryBtn.title;
+  const infantryCost=infantryBtn.querySelector('.prod-cost');
+  function updateInfantryQuote(){
+    const ride=sim.infantryRide();
+    const label=ride.vehicle===null?'Board #'+ride.carrier:ride.vehicle===2?'+ Air transport':'+ Stryker';
+    if(roles[3].textContent!==label){
+      roles[3].textContent=label;
+      infantryCost.textContent=ride.cost+' CP';
+      infantryCost.dataset.transport=ride.vehicle===null?'#'+ride.carrier:ride.vehicle===2?'+ Air':'+ Stryker';
+      infantryBtn.title=infantryTitle+' · '+(ride.vehicle===null?
+        'Boards transport #'+ride.carrier+' at HQ':
+        'Includes a new '+UNIT_NAMES[ride.vehicle]+' · 2 unit slots')+' · Select the transport and press U to unload';
+    }
+    return ride;
+  }
+  updateInfantryQuote();
   function produceUnit(kind) {
+    const ride=kind===3?updateInfantryQuote():null;
     const res = sim.produce(kind);
     if (res >= 0) {
       audio.playUnit(kind, 'deploy');
-      showToast(`Deployed ${UNIT_NAMES[kind]} at West HQ`);
+      if(ride){
+        const carrier=sim.exports.sim_roster_carrier(res);
+        showToast('Infantry #'+res+' aboard transport #'+carrier+' · '+ride.cost+' CP');
+        updateInfantryQuote();
+      } else showToast(`Deployed ${UNIT_NAMES[kind]} at West HQ`);
       addPing(30-HQ_X, sim.terrainHeight(30-HQ_X, 0), 0, [0.18, 0.72, 1.0], 20.0);
     } else if (res === -2) {
-      showToast('Unit cap reached ('+rules.limit+' max per faction)');
+      showToast(ride?.slots===2?'Infantry and transport need two free unit slots':'Unit cap reached ('+rules.limit+' max per faction)');
     } else if (res === -3) {
-      showToast(`Need ${UNIT_COSTS[kind]} Command Points`);
+      showToast(`Need ${ride?.cost??UNIT_COSTS[kind]} Command Points`);
     }
   }
   for (const btn of prodBtns) {
@@ -372,6 +432,7 @@ async function boot() {
     card.id='zcard-'+i;
     card.dataset.zone=i;
     card.title='Jump camera to Zone '+name;
+    card.setAttribute('aria-label','Go to '+name);
     card.innerHTML='<span class="zone-letter">'+name[0]+'</span><span class="zone-name">'+name.toUpperCase()+
       '</span><div class="zone-prog"><div class="zone-prog-fill" id="zprog-'+i+'"></div></div>';
     strip.append(card);
@@ -393,7 +454,6 @@ async function boot() {
       const q=actions.telemetry;
       return q.source==='match'?simulationLog.inspect(q.unitId):{status:nnLab.trainingStatus(),...nnLab.readReports(q)};
     }
-    const panel=document.getElementById('commander-orders');
     const details=document.getElementById('unit-roster');
     const focus={Alpha:zoneCoords[0],Bravo:zoneCoords[1],Charlie:zoneCoords[2],
       'Blue base':[-HQ_X,0],'Red base':[HQ_X,0]};
@@ -408,14 +468,22 @@ async function boot() {
         case 'speed':
           speedIdx=SPEED_STEPS.indexOf(value);
           sim.setSpeed(value);
-          btnSpeed.textContent=value+'x';
+          btnSpeed.value=String(value);
           break;
         case 'routes': if(routesOn!==value)routesButton.click();break;
         case 'labels':setLabels(value);break;
         case 'muted':if(audio.isMuted()!==value)btnMute.click();break;
         case 'lab':if(nnLab.isOpen()!==value)document.getElementById('btn-nn-lab').click();break;
-        case 'roster':details.open=value;roster.refresh();break;
-        case 'history':if(panel.classList.contains('expanded')!==value)panel.querySelector('button').click();break;
+        case 'roster':
+          if(value)showOrders(true);
+          details.open=value;
+          roster.refresh();
+          if(value)details.scrollIntoView({block:'nearest'});
+          break;
+        case 'history':
+          if(value){showOrders(true);orderPanel.scrollTop=0;}
+          if(orderPanel.classList.contains('expanded')!==value)orderPanel.querySelector('button').click();
+          break;
         case 'focus':camera.focus(...focus[value],190);break;
       }
     }
@@ -427,7 +495,7 @@ async function boot() {
     }
     if(Object.keys(actions).length)showToast('Codex · '+Object.keys(actions).join(', '));
     return {training:nnLab.trainingStatus(),paused:hud.paused,speed:SPEED_STEPS[speedIdx],routes:routesOn,labels:labelsOn,
-      muted:audio.isMuted(),lab:nnLab.isOpen(),roster:details.open,history:panel.classList.contains('expanded'),
+      muted:audio.isMuted(),lab:nnLab.isOpen(),roster:!orderPanel.hidden&&details.open,history:!orderPanel.hidden&&orderPanel.classList.contains('expanded'),
       cameraGoal:[camera.goalX,camera.goalZ],seconds:Math.floor(hud.tickCount/60),
       score:{blue:hud.scoreBlue,red:hud.scoreRed},visibleUnits:visible};
   });
@@ -498,7 +566,7 @@ async function boot() {
     // Fixed 60Hz Rust simulation steps
     let hud = sim.readHud();
     simulationLog.record(hud);
-    if (!hud.paused && hud.winner < 0) {
+    if (!hud.paused && hud.winner < 0 && !mapPicker.isOpen()) {
       accumulator += dt * hud.simSpeed;
       const fixedDt = 1 / 60;
       let steps = 0;
@@ -548,11 +616,12 @@ async function boot() {
       }else camera.updateVehicle(views.units,o,rect.width,rect.height);
     }
     if(!camera.onboard)camera.update(dt, rect.width, rect.height, sim.terrainHeight, input.keys);
-    audio.updateRotors(views.units, hud.renderUnitTotal, camera, hud.paused || hud.winner >= 0);
+    audio.updateRotors(views.units, hud.renderUnitTotal, camera, mapPicker.isOpen() || hud.paused || hud.winner >= 0);
     const unitView = hud.selectedCount === 1;
     const showFog = !!camera.onboard || unitView || fogEnabled;
     if(renderedSeed!==sim.exports.sim_match_seed()){
       renderedSeed=sim.exports.sim_match_seed();
+      mapPicker.updateSeed();
       renderer.replaceMap(sim.readObstacles());
       trails.reset();
     }
@@ -710,7 +779,8 @@ async function boot() {
 
   function updateHudDom(hud, views, now) {
     const single = hud.selectedCount === 1;
-    btnFog.textContent = single ? 'Unit sight ×' : fogEnabled ? 'Fog: ON' : 'Fog: OFF';
+    btnFog.textContent = single ? 'Sight ×' : 'Fog';
+    btnFog.setAttribute('aria-pressed',String(single || fogEnabled));
     btnFog.title = single ? 'Clear selection and return to team view' : 'Toggle team fog of war';
     btnFog.classList.toggle('active', single || fogEnabled);
     scoreBlueEl.textContent = Math.floor(hud.scoreBlue);
@@ -732,8 +802,11 @@ async function boot() {
     btnPause.classList.toggle('active', hud.paused);
 
     // Update production button affordability
+    const ride=updateInfantryQuote();
     for (let k = 0; k < prodBtns.length; k++) {
-      prodBtns[k].disabled = hud.reqBlue < UNIT_COSTS[k] || hud.unitsBlue >= rules.limit || hud.winner >= 0;
+      const price=k===3?ride.cost:UNIT_COSTS[k];
+      const slots=k===3?ride.slots:1;
+      prodBtns[k].disabled = hud.reqBlue < price || hud.unitsBlue + slots > rules.limit || hud.winner >= 0;
     }
 
     // Zone cards
@@ -832,13 +905,12 @@ async function boot() {
       const count=sim.exports.sim_direct_count(hud.selectedPrimaryId);
       const hit=sim.exports.sim_recent_hit(hud.selectedPrimaryId);
       const local=sim.exports.sim_local_counts(hud.selectedPrimaryId);
-      senses.title='Ahead counts directly visible enemies in the forward 180° of this unit.';
       senses.textContent='Allies within 100 m '+(local&65535)+' · In sight '+count+' · Ahead '+(local>>>16)+' · Recent hit '+Math.round(100*hit)+'%';
       const teamHit=Math.round(100*sim.exports.sim_team_hit_share(0));
       const team=document.createElement('div');
       team.textContent='Team hit in last 5 s · '+teamHit+'%';
       senses.append(team);
-      senses.title='Enemies seen by this unit alone. The recent hit signal fades over five seconds.';
+      senses.title='Ahead counts visible enemies in the forward 180°. Recent hit fades over five seconds.';
       if(single)nodes.push(rangeLegend(sim,k));
       nodes.push(roster.inspector(hud.selectedPrimaryId),senses,st);
       selBodyEl.className = '';
@@ -848,39 +920,26 @@ async function boot() {
       selCountEl.textContent = '';
       selBodyEl.className = 'sel-empty';
       selBodyEl.replaceChildren(
-        'Left-click or drag box to select Vanguard units. Right-click to move or follow. Shift + right-click queues waypoints. Alt + right-click for attack, transport or resupply.',
+        'Click a unit or drag to select. Right-click to move or follow. Shift queues waypoints.',
       );
     }
 
-    // Victory screen
-    if (hud.winner >= 0 && victoryOverlay.hidden) {
-      victoryOverlay.hidden = false;
-      const blueWon = hud.winner === 0;
-      document.getElementById('victory-reason').textContent =
-        hud.winReason === 3 ? 'TIME LIMIT REACHED' : hud.winReason === 1 ? 'ALL '+NUM_ZONES+' ZONES CONQUERED — TOTAL DOMINATION' : rules.points+' POINTS REACHED — POINTS VICTORY';
-      const vt = document.getElementById('victory-title');
-      vt.textContent = hud.winner === 2 ? 'DRAW' : blueWon ? 'VANGUARD VICTORY' : 'CRIMSON VICTORY';
-      vt.style.color = hud.winner === 2 ? '#ffffff' : blueWon ? '#38bdf8' : '#ff554d';
-      document.getElementById('victory-stats').textContent =
-        `Final Score: Vanguard ${Math.floor(hud.scoreBlue)} — Crimson ${Math.floor(hud.scoreRed)} | Duration: ${clockEl.textContent}`;
-    }
-    if(hud.winner>=0){
-      autoRestart.update(now,!!document.querySelector('dialog[open]'));
-    }else if(!victoryOverlay.hidden){
-      // A live battle launched from the Lab can also replace a finished match.
-      victoryOverlay.hidden=true;
-      autoRestart.reset();
-    }
+    results.update(hud,now,clockEl.textContent);
   }
 
   // Expose tiny debug hook for automated browser inspection if needed
   window.__rts = { sim, camera, renderer, nnLab };
 
+  document.getElementById('startup').hidden=true;
+  document.getElementById('map-open').disabled=false;
   requestAnimationFrame(frame);
 }
 
 boot().catch((err) => {
   console.error(err);
+  document.querySelector('#startup strong').textContent='Unable to start game';
+  document.querySelector('#startup span').textContent=err.message;
+  document.querySelector('.loader').hidden=true;
   const el = document.getElementById('engine-status');
   if (el) el.textContent = `Init error: ${err.message}`;
 });

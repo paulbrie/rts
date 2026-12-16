@@ -18,7 +18,7 @@ impl PurchasePolicy {
         }
     }
 
-    pub fn opening(&self, credits: f32, scores: Option<&[f32]>) -> Option<UnitKind> {
+    pub fn opening(&self, world: &World, faction: u8, scores: Option<&[f32]>) -> Option<UnitKind> {
         if self.infantry+self.tanks >= NUM_ZONES as u32 { return None; }
         let mut options = [UnitKind::Infantry, UnitKind::Tank];
         // Prefer a mix, but accept either when the preset or balance limits choices.
@@ -26,7 +26,11 @@ impl PurchasePolicy {
             scores.is_some_and(|s| s[UnitKind::Tank as usize] > s[UnitKind::Infantry as usize])) {
             options.swap(0,1);
         }
-        options.into_iter().find(|k| k.stats().cap_power > 0. && k.stats().cost <= credits)
+        let credits = world.requisition[faction as usize];
+        options.into_iter().find(|k| {
+            let extra = if *k == UnitKind::Infantry { world.infantry_ride(faction).extra_cost() } else { 0. };
+            k.stats().cap_power > 0. && k.stats().cost + extra <= credits
+        })
     }
 
     pub fn allows(&self, kind: UnitKind) -> bool {
@@ -209,13 +213,15 @@ impl World {
             }
         }
 
-        let mut zone_rr = 0usize;
+        let mut pool = crate::allocation::Pool::new();
+        let mut script_index = 0;
         for i in 0..MAX_UNITS {
             if !self.units.alive[i]
                 || self.units.faction[i] != faction
                 || self.unit_seat[i]!=self.seat
                 || self.units.embarked_in[i] >= 0
                 || self.manual_path[i]
+                || self.units.order[i] == OrderKind::LeaveBattle
             {
                 continue;
             }
@@ -275,8 +281,14 @@ impl World {
                 }
                 UnitKind::TransportHeli | UnitKind::Stryker => {
                     if self.units.cargo_count[i] > 0 {
-                        if self.units.order[i] != OrderKind::UnloadAt {
+                        if self.units.unload_ticks[i]>0 { continue; }
+                        if self.controller_override(i).is_none()
+                            && !self.matchup.as_ref().is_some_and(|teams| teams[f].scripted[kind as usize])
+                        {
+                            pool.add(i);
+                        } else if self.units.order[i] != OrderKind::UnloadAt {
                             let z = zone_priority[0];
+                            self.zone_assignment[i] = z as u8;
                             self.units.order[i] = OrderKind::UnloadAt;
                             self.units.order_x[i] = self.zones[z].x + self.rng.range(-18.0, 18.0);
                             self.units.order_z[i] = self.zones[z].z + self.rng.range(-18.0, 18.0);
@@ -286,19 +298,27 @@ impl World {
                     }
                 }
                 UnitKind::Tank | UnitKind::AttackHeli | UnitKind::Infantry => {
-                    if self.units.order[i] == OrderKind::Idle {
-                        let z = zone_priority[zone_rr % NUM_ZONES];
-                        zone_rr += 1;
-                        let spread = if kind == UnitKind::AttackHeli { 38.0 } else { 24.0 };
-                        self.units.order[i] = OrderKind::AttackMove;
-                        self.units.order_x[i] = self.zones[z].x + self.rng.range(-spread, spread);
-                        self.units.order_z[i] = self.zones[z].z + self.rng.range(-spread, spread);
+                    // Keep independent scripts out of the commander's quotas.
+                    if self.controller_override(i).is_some()
+                        || self.matchup.as_ref().is_some_and(|teams| teams[f].scripted[kind as usize])
+                    {
+                        if self.units.order[i] == OrderKind::Idle {
+                            let z = zone_priority[script_index % NUM_ZONES];
+                            script_index += 1;
+                            self.units.order[i] = OrderKind::AttackMove;
+                            let spread = if kind == UnitKind::AttackHeli { 38. } else { 24. };
+                            self.units.order_x[i] = self.zones[z].x + self.rng.range(-spread, spread);
+                            self.units.order_z[i] = self.zones[z].z + self.rng.range(-spread, spread);
+                        }
+                    } else {
+                        pool.add(i);
                     }
                 }
                 UnitKind::AntiAir => {
                     // Position Mobile AA slightly behind the main contested zone to screen skies & C-RAM artillery!
-                    if self.units.order[i] == OrderKind::Idle {
+                    if self.zone_assignment[i] as usize != zone_priority[0] {
                         let z = zone_priority[0];
+                        self.zone_assignment[i] = z as u8;
                         let dir = if faction == FACTION_BLUE { -1.0 } else { 1.0 };
                         self.units.order[i] = OrderKind::AttackMove;
                         self.units.order_x[i] = crate::math::clamp_world(self.zones[z].x + dir * 75.0 + self.rng.range(-20.0, 20.0));
@@ -307,8 +327,9 @@ impl World {
                 }
                 UnitKind::Artillery => {
                     // Hold fire-support ridge ~260m behind priority objective to rain 155mm indirect fire!
-                    if self.units.order[i] == OrderKind::Idle {
+                    if self.zone_assignment[i] as usize != zone_priority[0] {
                         let z = zone_priority[0];
+                        self.zone_assignment[i] = z as u8;
                         let dir = if faction == FACTION_BLUE { -1.0 } else { 1.0 };
                         self.units.order[i] = OrderKind::AttackMove;
                         self.units.order_x[i] = crate::math::clamp_world(self.zones[z].x + dir * 255.0 + self.rng.range(-25.0, 25.0));
@@ -317,6 +338,7 @@ impl World {
                 }
             }
         }
+        pool.dispatch(self, &zone_priority, &zone_weights, 0.);
     }
 
     fn ai_produce(&mut self, faction: u8) -> i32 {
@@ -326,7 +348,7 @@ impl World {
             return -1;
         }
         let policy = PurchasePolicy::new(&counts);
-        let desired = if let Some(kind) = policy.opening(self.requisition[faction as usize], None) {
+        let desired = if let Some(kind) = policy.opening(self, faction, None) {
             kind
         } else if policy.allows(UnitKind::SupportVehicle) && counts[UnitKind::SupportVehicle as usize] < 2 {
             UnitKind::SupportVehicle

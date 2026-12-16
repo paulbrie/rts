@@ -25,8 +25,9 @@ function start(blue,red,units=0,credits=600){
 for(const [id,mode] of pilotModes.entries()){
   start(mode,pilotModes[7-id]);
   sim.step(30);
-  assert.deepEqual(purchases(0),[id]);
-  assert.deepEqual(purchases(1),[7-id]);
+  for(const [side,kind] of [id,7-id].entries()){
+    assert.deepEqual(purchases(side),kind===3?[3,7]:[kind]);
+  }
 }
 for(const count of [0,6,14]){
   start('artillery','support',count);

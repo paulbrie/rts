@@ -23,11 +23,14 @@ for(const neuralSide of [0,1]){
   for(const side of [0,1]){
     const kinds=all.filter(u=>u.side===side).map(u=>u.kind);
     console.log(side===neuralSide?'Network':'Script',kinds.map(k=>UNIT_NAMES[k]));
-    assert.ok(kinds.length>=4);
-    assert.ok(kinds.slice(0,3).every(k=>k===0||k===3));
-    assert.equal(new Set(kinds.slice(0,3)).size,2);
+    // A squad and its bundled carrier share one commander decision.
+    assert.deepEqual(kinds.slice(0,2),[3,7]);
+    const buys=kinds.filter((kind,i)=>kind!==7||kinds[i-1]!==3);
+    assert.ok(buys.length>=4);
+    assert.ok(buys.slice(0,3).every(k=>k===0||k===3));
+    assert.equal(new Set(buys.slice(0,3)).size,2);
     for(const k of [4,6])assert.ok(kinds.filter(id=>id===k).length<=1);
-    if(side===neuralSide)assert.equal(kinds[3],6);
+    if(side===neuralSide)assert.equal(buys[3],6);
   }
 }
 sim.init(83);

@@ -484,45 +484,6 @@ button {
   margin-top: 4px;
 }
 
-/* Victory Overlay */
-#victory-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(6, 10, 18, 0.72);
-  backdrop-filter: blur(8px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 40;
-}
-#victory-overlay[hidden] { display: none; }
-
-.victory-card {
-  background: var(--bg-glass-hi);
-  border: 1px solid rgba(140, 195, 255, 0.35);
-  border-radius: 14px;
-  padding: 28px 36px;
-  text-align: center;
-  max-width: 440px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
-}
-.victory-kicker {
-  font-family: var(--mono);
-  font-size: 12px;
-  letter-spacing: 0.18em;
-  color: var(--amber);
-  margin-bottom: 6px;
-}
-.victory-card h1 {
-  margin: 0 0 10px;
-  font-size: 30px;
-  letter-spacing: 0.04em;
-}
-.victory-card p {
-  color: var(--muted);
-  font-size: 13px;
-  margin: 0 0 20px;
-}
 .primary-btn {
   background: linear-gradient(135deg, #0284c7, #2563eb);
   border: 1px solid #60a5fa;
@@ -1145,16 +1106,20 @@ code {
   display:grid; gap:6px; padding:10px; border:1px solid #304b62;
   border-radius:8px; background:#0d1b29; color:#ceddec; font-size:12px;
 }
-.nn-library label,.nn-version-heading,.nn-version-save {
+.nn-library label,.nn-version-save {
   display:flex; gap:8px; align-items:center; justify-content:space-between;
 }
 .nn-library label {display:grid;grid-template-columns:110px minmax(0,1fr)}
-.nn-version-heading {font:600 11px ui-monospace,monospace;letter-spacing:1px;color:#71d7ff}
-.nn-library select,.nn-library input,.nn-library button {
+.nn-library select,.nn-library input,.nn-library button,#champion-save :is(input,button) {
   min-width:0; padding:6px 8px; color:inherit; background:#14293d;
   border:1px solid #38526a; border-radius:5px; font:inherit; color-scheme:dark;
 }
-.nn-library input {flex:1;background:#071321}
+.nn-library input,#champion-save input {flex:1;background:#071321}
+#champion-save{font-size:12px;color:#ceddec}
+#champion-save button{color:#99e8ff;cursor:pointer}
+#champion-save button:hover{border-color:#77dfef}
+#net-note:empty{display:none}
+#net-note{color:#ffb9ad}
 .nn-library button {cursor:pointer;color:#99e8ff;letter-spacing:0}
 .nn-library button:hover,.nn-library select:focus {border-color:#67d6ff}
 .nn-library small {color:#a6bcd1;font-size:11px;line-height:1.4}
@@ -1175,7 +1140,7 @@ code {
 .matchup .nn-version-save {margin-top:9px}
 #match-start {background:#113e54;border-color:#398ab0;flex:1}
 /* Orders, match setup and both live rosters share one scroll area. */
-#hud-toolbar > :not(#commander-orders) {flex-shrink:0}
+#hud-toolbar > :not(#battle-feed) {flex-shrink:0}
 #commander-orders {
   position:relative;
   width:min(306px,calc(100vw - 24px));
@@ -1191,30 +1156,7 @@ code {
   scrollbar-color:#456982 transparent;
   overscroll-behavior:contain;
 }
-#commander-orders:has(#match-setup[open]) {
-  width:min(366px,calc(100vw - 24px));
-  max-height:none;
-  background:#0d1b29;
-}
-#match-setup {
-  border:0;
-  border-top:1px solid var(--border);
-  border-radius:0;
-  padding:0 10px;
-  background:transparent;
-  font:inherit;
-}
-#match-setup summary {padding:8px 0}
-#match-setup[open] {font-size:12px}
-#match-setup[open] summary, #match-setup .nn-version-save {
-  background:#0d1b29;
-  position:sticky;
-  z-index:1;
-  padding:10px 0;
-}
-#match-setup[open] summary {top:0;border-bottom:1px solid var(--border)}
-#match-setup .nn-version-save {bottom:0;border-top:1px solid var(--border)}
-#commander-orders:not(.expanded) li+li {display:none}
+#commander-orders:not(.expanded) ol li+li {display:none}
 #commander-orders > button {width:100%;border:none;background:transparent;text-align:left;font:inherit;color:inherit;cursor:pointer;padding:7px 10px;font-weight:650}
 #commander-orders > button span {float:right;color:var(--muted);font-weight:400}
 #order-log section {border-top:1px solid var(--border);padding:6px 10px}
@@ -1232,16 +1174,6 @@ code {
 .battle-repeat input {margin:0;accent-color:#83e6cf;cursor:pointer}
 .battle-repeat span {margin-left:auto;color:var(--muted);font-weight:400}
 .battle-repeat:has(:checked) span {color:#85e3ca}
-#restart-countdown:not([hidden]) {
-  display:flex;align-items:center;justify-content:space-between;gap:10px;
-  border-block:1px solid var(--border);margin:0 0 16px;padding:10px 0;font-size:13px;color:#85e3ca;
-}
-.victory-card button:not(.primary-btn) {
-  background:#14293d;border:1px solid #456982;color:#deefff;
-  border-radius:6px;padding:8px 10px;cursor:pointer;font-size:12px;
-}
-.victory-card button:not(.primary-btn):hover {border-color:#85e3ca}
-.victory-card > button {margin:3px 0}
 #order-log strong {color:#77d3ff}
 #order-log section.red strong {color:#ff9996}
 #commander-orders ol {list-style:none;margin:0;padding:0}
@@ -1348,7 +1280,6 @@ code {
 .live-row>div {font:10px/1.5 var(--mono);color:#e0eaf4}
 .live-row [style*="--fill"] {height:3px;border-radius:3px;background:linear-gradient(to right,var(--tint) var(--fill),#344253 var(--fill))}
 .live-row>div>div+div {margin-top:3px}
-#commander-orders:has(#live-units[open]):not(:has(#match-setup[open])) {max-height:min(65dvh,620px)}
 
 #copy-json {width:min(460px,90vw);background:#102030;color:#e2edf8;border:1px solid var(--border);border-radius:10px}
 #copy-json textarea {width:100%;height:120px;user-select:text;-webkit-user-select:text;background:#09131f;color:#dceaff;font:12px var(--mono)}
@@ -1454,8 +1385,7 @@ code {
 #oracle-matrix {overflow-x:auto;scrollbar-width:thin;scrollbar-color:#456982 transparent}
 #oracle-matrix .correct {color:#92f4d0;background:#123333}
 #oracle-panel .oracle-box > details,#oracle-last {margin-top:9px;border-top:1px solid var(--border);padding-top:8px}
-#oracle-result,#oracle-last {font-size:11px;line-height:1.6;white-space:pre-line;color:#c1dbeb}
-#oracle-result {margin-bottom:12px}
+#oracle-last {font-size:11px;line-height:1.6;white-space:pre-line;color:#c1dbeb}
 #nn-lab-drawer.expanded #oracle-panel {grid-template-columns:repeat(2,minmax(0,1fr))}
 #nn-lab-drawer.expanded #oracle-panel .oracle-box:nth-child(3){grid-column:2;grid-row:1 / span 2}
 @media(max-width:750px){
@@ -1464,7 +1394,7 @@ code {
   #nn-lab-drawer.expanded .oracle-box {margin-bottom:8px}
 }
 
-#exam-setup label, #match-setup label {margin:10px 0 6px}
+#exam-setup label {margin:10px 0 6px}
 #exam-status {float:right;max-width:64%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;color:#85e3ca;font:11px var(--mono)}
 #exam-grid .training-candidate {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #nn-exam-lineup {color:#afc7df;font-size:11px;line-height:1.5;white-space:pre-line}
@@ -1474,11 +1404,3 @@ code {
 .zone-cards.compact .zone-card {width:clamp(32px,4.1vw,58px);padding:4px 2px}
 .zone-cards.compact .zone-name {font-size:8px;letter-spacing:0}
 @media (max-width:1150px){.zone-cards.compact .zone-name {display:none}}
-
-#commander-orders:has(#order-log section:nth-child(5):not([hidden])):not(:has(#match-setup[open])) {
-  max-height:min(490px,calc(100dvh - 270px));
-}
-@media (max-width:1300px){
-  #hud-top:has(.zone-cards.compact){grid-template-columns:158px auto 158px;gap:6px}
-  .zone-cards.compact .zone-card {width:44px}
-}

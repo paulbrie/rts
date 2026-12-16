@@ -6,7 +6,6 @@ use crate::state::*;
 
 const TANK_TURRET_RATE: f32 = 40.0_f32.to_radians();
 const ARTILLERY_PAUSE: u16 = (5.0 / DT + 0.5) as u16;
-const HQ_RETURN_RADIUS: f32 = 65.0;
 const HELI_MISSILE: u8 = 6;
 
 #[derive(Clone,Copy,PartialEq)]
@@ -14,6 +13,7 @@ enum Shot { Primary, Followup, Missile }
 
 impl World {
     pub fn start_leg(&mut self, i:usize, (order,x,z):(OrderKind,f32,f32)) {
+        self.zone_assignment[i] = u8::MAX;
         self.manual_path[i]=true;
         self.routes[i]=Default::default();
         self.units.order[i]=order;
@@ -67,6 +67,7 @@ impl World {
             self.follow_birth[i]=self.spawn_tick[target];
             self.units.order_x[i]=self.units.x[target];
             self.units.order_z[i]=self.units.z[target];
+            self.zone_assignment[i] = u8::MAX;
             self.manual_path[i]=true;
             self.routes[i]=Default::default();
             self.preview_route(i);
@@ -249,15 +250,11 @@ impl World {
                 self.units.recoil[i] = (self.units.recoil[i] - dt * 2.8).max(0.0);
             }
 
-            // Embarked infantry track their transport
+            // Embarked infantry are updated by their transport after it moves.
             let host = self.units.embarked_in[i];
             if host >= 0 {
                 let h = host as usize;
-                if self.units.alive[h] {
-                    self.units.x[i] = self.units.x[h];
-                    self.units.y[i] = self.units.y[h];
-                    self.units.z[i] = self.units.z[h];
-                } else {
+                if !self.units.alive[h] {
                     self.units.alive[i] = false;
                 }
                 continue;
@@ -289,6 +286,9 @@ impl World {
                 }
             }
 
+            if !matches!(self.units.order[i], OrderKind::AttackMove | OrderKind::UnloadAt | OrderKind::Idle) {
+                self.zone_assignment[i] = u8::MAX;
+            }
             // Embarkation / disembarkation state machine
             let unloading = self.units.order[i] == OrderKind::UnloadAt && self.units.cargo_count[i] > 0;
             if !unloading { self.units.unload_ticks[i] = 0; }
@@ -381,7 +381,7 @@ impl World {
                 }
                 OrderKind::UnloadAt => {
                     if self.units.cargo_count[i] == 0 {
-                        self.units.order[i] = OrderKind::Idle;
+                        self.finish_leg(i);
                     } else {
                         let dx = self.units.order_x[i] - self.units.x[i];
                         let dz = self.units.order_z[i] - self.units.z[i];
@@ -404,7 +404,7 @@ impl World {
                                 if self.units.unload_ticks[i] as f32 * dt >= unload_seconds() {
                                     self.disembark_all(i);
                                     self.units.unload_ticks[i] = 0;
-                                    self.units.order[i] = OrderKind::Idle;
+                                    self.finish_leg(i);
                                 }
                             } else {
                                 self.units.unload_ticks[i] = 0;
@@ -841,6 +841,13 @@ impl World {
             // A pending move must not be postponed indefinitely by another shot.
             let ready = kind != UnitKind::Artillery ||
                 (!travel_requested && self.units.stationary_ticks[i] >= ARTILLERY_PAUSE);
+            // A purchased passenger may precede its carrier in the slot list.
+            for k in 0..self.units.cargo_count[i] as usize {
+                let passenger = self.units.cargo_slots[i][k] as usize;
+                self.units.x[passenger] = self.units.x[i];
+                self.units.y[passenger] = self.units.y[i];
+                self.units.z[passenger] = self.units.z[i];
+            }
             // Aiming & weapon firing
             if combat_target >= 0 {
                 let t = combat_target as usize;
@@ -1133,6 +1140,9 @@ impl World {
         self.entrances[inf] = None;
         self.routes[inf] = Default::default();
         self.units.embarked_in[inf] = trans as i16;
+        self.units.x[inf] = self.units.x[trans];
+        self.units.y[inf] = self.units.y[trans];
+        self.units.z[inf] = self.units.z[trans];
         self.units.selected[inf] = false;
         self.units.order[inf] = OrderKind::Idle;
         self.units.target_id[inf] = -1;

@@ -451,6 +451,14 @@ fn navigate(w: &mut World, u: usize, brain: &HeliBrain, record: bool) {
         t.hidden = hidden;
         t.outputs = out;
     }
+    // A separately assigned transport pilot owns navigation, so the team
+    // commander never issues its usual drop order. Finish the trip in-zone.
+    if kind.is_transport() && w.units.cargo_count[u] > 0 && d <= zone.radius {
+        w.units.order[u] = OrderKind::UnloadAt;
+        w.units.order_x[u] = x;
+        w.units.order_z[u] = z;
+        return;
+    }
     if kind == UnitKind::SupportVehicle && w.dispatch_support(u) { return; }
     let stride = (d * (0.8 + 0.4*out[2])).min(90.);
     let bias = 0.4 + 0.3*out[3];
@@ -463,6 +471,29 @@ fn navigate(w: &mut World, u: usize, brain: &HeliBrain, record: bool) {
 #[cfg(test)]
 mod sensor_tests {
     use super::*;
+    #[test]
+    fn loaded_pilots_finish_delivery() {
+        for kind in [UnitKind::Stryker, UnitKind::TransportHeli] {
+            let mut w = World::new(42);
+            w.units.alive.fill(false);
+            w.requisition = [0.;2];
+            w.terrain = crate::navigation::Terrain::new(&[]);
+            let (x,z) = (w.zones[1].x,w.zones[1].z);
+            let carrier = w.spawn_unit(kind,0,x,z).unwrap();
+            let squad = w.spawn_unit(UnitKind::Infantry,0,x,z).unwrap();
+            assert!(w.embark_unit(squad,carrier));
+            let brain=w.heli_brain;
+            for _ in 0..600 {
+                navigate(&mut w,carrier,&brain,false);
+                w.step_headless();
+                if w.units.embarked_in[squad]<0 { break; }
+            }
+            assert_eq!(w.units.cargo_count[carrier],0);
+            assert_eq!(w.units.embarked_in[squad],-1);
+            assert!(w.units.alive[squad]);
+        }
+    }
+
     #[test]
     fn only_mobile_aa_counts_as_an_air_threat() {
         let mut w = World::new(42);

@@ -1,3 +1,4 @@
+mod allocation;
 pub mod ai;
 pub mod commander;
 pub mod fog;
@@ -124,7 +125,7 @@ fn worker_mut() -> &'static mut WorkerScratch {
 #[no_mangle]
 pub extern "C" fn sim_init(seed: u32) {
     let w = world_mut();
-    w.reset_in_place((seed as u64) | 1);
+    w.reset_in_place(seed as u64);
     w.pack_render_buffers();
 }
 
@@ -199,6 +200,23 @@ pub extern "C" fn sim_local_counts(u: usize) -> u32 {
 pub extern "C" fn sim_recent_hit(u: usize) -> f32 {
     if u >= MAX_UNITS { return 0.; }
     world_mut().recent_hit(u)
+}
+
+#[no_mangle]
+pub extern "C" fn sim_unit_zone(i: usize) -> i32 {
+    world_mut().assigned_zone(i).map_or(-1, |z| z as i32)
+}
+
+#[no_mangle]
+pub extern "C" fn sim_zone_counts_ptr() -> *const u16 {
+    let w = world_mut();
+    w.zone_counts = Default::default();
+    for i in 0..MAX_UNITS {
+        if let Some(z) = w.assigned_zone(i) {
+            w.zone_counts[w.units.faction[i] as usize + 2 * w.unit_seat[i]][z] += 1;
+        }
+    }
+    w.zone_counts.as_ptr().cast()
 }
 
 #[no_mangle]
@@ -500,7 +518,7 @@ pub extern "C" fn sim_order_interact_friendly(target_id: u32) {
     w.pack_render_buffers();
 }
 
-/// Unload all selected Transport Helicopters at their current position (or given LZ).
+/// Keep a manual unload in force until its passengers have disembarked.
 #[no_mangle]
 pub extern "C" fn sim_order_unload(use_pos: u32, x: f32, z: f32) {
     let w = world_mut();
@@ -512,14 +530,13 @@ pub extern "C" fn sim_order_unload(use_pos: u32, x: f32, z: f32) {
             && w.units.cargo_count[i] > 0
         {
             w.units.unload_ticks[i] = 0;
-            w.units.order[i] = OrderKind::UnloadAt;
-            if use_pos != 0 {
-                w.units.order_x[i] = math::clamp_world(x);
-                w.units.order_z[i] = math::clamp_world(z);
+            let dest = if use_pos != 0 {
+                (math::clamp_world(x), math::clamp_world(z))
             } else {
-                w.units.order_x[i] = w.units.x[i];
-                w.units.order_z[i] = w.units.z[i];
-            }
+                (w.units.x[i], w.units.z[i])
+            };
+            w.waypoints[i].clear();
+            w.start_leg(i, (OrderKind::UnloadAt, dest.0, dest.1));
         }
     }
     w.pack_render_buffers();
@@ -571,11 +588,21 @@ pub extern "C" fn sim_order_stop() {
             && w.units.faction[i] == FACTION_BLUE
             && w.units.order[i] != OrderKind::LeaveBattle
         {
+            w.zone_assignment[i] = u8::MAX;
             w.units.order[i] = OrderKind::Idle;
             w.units.target_id[i] = -1;
         }
     }
     w.pack_render_buffers();
+}
+
+// An existing vehicle ID, or -(kind + 1) for a bundled vehicle.
+#[no_mangle]
+pub extern "C" fn sim_infantry_ride() -> i32 {
+    match world_mut().infantry_ride(FACTION_BLUE) {
+        InfantryRide::Seat(i) => i as i32,
+        InfantryRide::Buy(kind) => -(kind as i32 + 1),
+    }
 }
 
 #[no_mangle]
@@ -716,6 +743,7 @@ pub extern "C" fn sim_choose(key: usize, choice: i32, hidden: usize) -> *mut f32
         if !w.units.alive[i] || w.manual_path[i] { continue; }
         let f=w.units.faction[i] as usize;
         if key!=i && (key!=MAX_UNITS+f*NUM_UNIT_KINDS+w.units.kind[i] as usize || w.overrides.contains_key(&i)) {continue;}
+        w.zone_assignment[i] = u8::MAX;
         w.ai_timer[f]=0.;
         if matches!(w.units.order[i], OrderKind::Move | OrderKind::AttackMove) {
             w.units.order[i]=OrderKind::Idle;
@@ -998,7 +1026,7 @@ pub extern "C" fn trainer_deploy_best_to_world() {
 pub extern "C" fn trainer_watch_live(scenario: u32, seed: u32) {
     let best = trainer_mut().best_brain;
     let w = world_mut();
-    w.reset_in_place((seed as u64) | 1);
+    w.reset_in_place(seed as u64);
     if scenario == 0 {
         setup_heli_drill_world(w);
     }
@@ -1168,7 +1196,7 @@ pub extern "C" fn cmd_trainer_watch_live(keep_heli_nn: u32, seed: u32) {
     let best = cmd_trainer_mut().best_brain;
     let heli_best = trainer_mut().best_brain;
     let w = world_mut();
-    w.reset_in_place((seed as u64) | 1);
+    w.reset_in_place(seed as u64);
     w.update_fog_of_war(true);
     w.fog_blue_smooth.copy_from_slice(&w.fog_blue);
     w.ai_blue_enabled = false;
@@ -1310,6 +1338,15 @@ pub extern "C" fn worker_eval_traced(hidden_size: u32, seed_lo: u32, seed_hi: u3
     evaluate_worker(hidden_size, seed_lo, seed_hi, true);
 }
 
+// Explicit map seeds fit in one word. Retain historical two-word evaluation seeds.
+fn worker_seed(lo: u32, hi: u32) -> u64 {
+    if hi == 0 {
+        lo as u64
+    } else {
+        ((hi as u64) << 32) | (lo as u64) | 1
+    }
+}
+
 fn evaluate_worker(hidden_size: u32, seed_lo: u32, seed_hi: u32, traced: bool) {
     let ws = worker_mut();
     let h = hidden_size.clamp(4, 16) as usize;
@@ -1319,11 +1356,11 @@ fn evaluate_worker(hidden_size: u32, seed_lo: u32, seed_hi: u32, traced: bool) {
     };
     let n = HeliBrain::weight_count(h).min(NN_MAX_WEIGHTS);
     brain.weights[..n].copy_from_slice(&ws.weights[..n]);
-    let seed = ((seed_hi as u64) << 32) | (seed_lo as u64);
+    let seed = worker_seed(seed_lo, seed_hi);
     ws.trace.clear();
     let m = if traced {
         let trace = &mut ws.trace;
-        trainer::evaluate_observed(&mut ws.world, &brain, &ws.heli_cfg, seed | 1, |world, tick| {
+        trainer::evaluate_observed(&mut ws.world, &brain, &ws.heli_cfg, seed, |world, tick| {
             let u = &world.units;
             for i in 0..MAX_UNITS {
                 if trace.len() >= 256 * 13 { break; }
@@ -1335,7 +1372,7 @@ fn evaluate_worker(hidden_size: u32, seed_lo: u32, seed_hi: u32, traced: bool) {
             }
         })
     } else {
-        evaluate_heli_brain(&mut ws.world, &brain, &ws.heli_cfg, seed | 1)
+        evaluate_heli_brain(&mut ws.world, &brain, &ws.heli_cfg, seed)
     };
     ws.result[0] = m.fitness;
     ws.result[1] = m.armor_kills;
@@ -1359,8 +1396,8 @@ pub extern "C" fn worker_eval_cmd(hidden_size: u32, seed_lo: u32, seed_hi: u32) 
     };
     let n = CommanderBrain::weight_count(h).min(CMD_MAX_WEIGHTS);
     brain.weights[..n].copy_from_slice(&ws.weights[..n]);
-    let seed = ((seed_hi as u64) << 32) | (seed_lo as u64);
-    let m = evaluate_commander_brain(&mut ws.world, &brain, &ws.cmd_cfg, seed | 1);
+    let seed = worker_seed(seed_lo, seed_hi);
+    let m = evaluate_commander_brain(&mut ws.world, &brain, &ws.cmd_cfg, seed);
     ws.result[0] = m.fitness;
     ws.result[1] = m.zones_held;
     ws.result[2] = m.score_lead;
@@ -1656,11 +1693,11 @@ mod tests {
         // Each faction starts with 3 tanks, 2 attack helis, 1 air transport, 1 Stryker, 3 infantry, 2 support, 1 AA, 1 artillery = 14 per side = 28 total
         assert_eq!(w.count_faction_units(FACTION_BLUE), 14);
         assert_eq!(w.count_faction_units(FACTION_RED), 14);
-        assert_eq!(w.hud.render_unit_total as usize, 28);
+        assert_eq!(w.hud.render_unit_total as usize, 22); // Six passengers are in the roster only.
         assert_eq!(w.hud.kind_counts[UnitKind::Tank as usize] as usize, 6);
         assert_eq!(w.hud.kind_counts[UnitKind::AttackHeli as usize] as usize, 4);
         assert_eq!(w.hud.kind_counts[UnitKind::TransportHeli as usize] as usize, 2);
-        assert_eq!(w.hud.kind_counts[UnitKind::Infantry as usize] as usize, 6);
+        assert_eq!(w.hud.kind_counts[UnitKind::Infantry as usize] as usize, 0);
         assert_eq!(w.hud.kind_counts[UnitKind::Stryker as usize] as usize, 2);
         assert_eq!(w.hud.kind_counts[UnitKind::SupportVehicle as usize] as usize, 4);
         assert_eq!(w.hud.kind_counts[UnitKind::AntiAir as usize] as usize, 2);

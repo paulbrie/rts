@@ -6,6 +6,7 @@
   <title>FRONTIER COMMAND — Rust + WebGPU 3D Tactics</title>
   <link rel="icon" href="data:," />
   <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./interface.css" />
 </head>
 <body>
   <div id="viewport-wrap">
@@ -40,7 +41,7 @@
   <header id="hud-top">
     <section class="faction-score blue">
       <div class="faction-meta">
-        <span class="faction-tag">VANGUARD</span>
+        <span class="faction-tag">BLUE</span>
         <span class="rate-pill" id="rate-blue">+0/s</span>
       </div>
       <div class="score-row">
@@ -53,13 +54,13 @@
     <section class="zones-strip" aria-label="Capture Zones">
       <div class="match-clock" id="match-clock">00:00</div>
       <div class="zone-cards"></div>
-      <div class="win-rule">ALL 3 ZONES = INSTANT VICTORY &bull; +1 PT/SEC PER ZONE &bull; FIRST TO 1000</div>
+      <div class="win-rule">ALL 3 ZONES OR 1000 VP</div>
     </section>
 
     <section class="faction-score red">
       <div class="faction-meta">
         <span class="rate-pill" id="rate-red">+0/s</span>
-        <span class="faction-tag">CRIMSON AI</span>
+        <span class="faction-tag">RED</span>
       </div>
       <div class="score-row">
         <span class="score-cap">1000 /</span>
@@ -69,50 +70,132 @@
     </section>
   </header>
 
-  <!-- Top-Right Engine Telemetry & Match Controls -->
-  <aside id="hud-toolbar">
-    <div class="telemetry-pill" id="engine-status">Loading Rust WASM + WebGPU...</div>
-    <div class="telemetry-pill mono" id="perf-pill">60 FPS &bull; Sim 0.1ms</div>
-    <div class="tool-buttons">
-      <button class="settings-link" type="button">Settings</button>
-      <button id="btn-nn-lab" type="button" class="nn-lab-trigger" title="Open Armata-style Commander &amp; Unit Neural Network Lab">Neural Lab: All units</button>
-      <button id="btn-pause" type="button" title="Pause / Resume (Space)">Pause</button>
-      <button id="btn-speed" type="button" title="Cycle simulation speed through 1×, 2×, 3×, 4×, 8× and 16×">1x</button>
-      <button id="btn-aiblue" type="button" title="Toggle AI Commander for Vanguard (Watch AI vs AI)">Auto-AI: OFF</button>
-      <button id="btn-labels" type="button" aria-pressed="true" title="Show the active controller over each unit">Pilots: ON</button>
-      <button id="btn-routes" type="button" aria-pressed="false" title="Show movement routes for all visible units. Manual waypoints always remain visible.">Routes: OFF</button>
-      <button id="btn-fog" type="button" class="active" title="Toggle Fog of War (Unseen enemies are hidden and units only fire on sight)">Fog: ON</button>
-      <button id="btn-mute" type="button" title="Toggle Synthesized SFX">SFX: ON</button>
-      <button id="chat-toggle" type="button" aria-controls="game-chat" aria-expanded="false">Codex chat</button>
-      <button id="btn-help" type="button" title="Controls & Unit Guide">?</button>
-      <button id="export-simulation" type="button" title="Download up to 10 minutes of JSON data for both factions, including hidden units">Export simulation</button>
-      <button type="button" class="copy-simulation" title="Copy up to 10 minutes of JSON for both sides, including hidden units" aria-live="polite">Copy simulation</button>
-      <button id="btn-restart" type="button" class="danger" title="Restart Battle">Restart</button>
+  <nav id="command-bar" class="tool-buttons" aria-label="Battle controls">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true">
+        <path fill="#71dded" d="M2 9 16 2l14 7v5L16 7 2 14z"/>
+        <path fill="#40b9d1" d="M2 17 16 10l14 7v5L16 15 2 22z"/>
+        <path fill="#20859e" d="m7 23 9-5 9 5-9 6z"/>
+      </svg>
+      <span>Frontier <b>Command</b></span>
     </div>
-    <div id="commander-orders">
-      <button type="button" aria-expanded="false">Commander orders <span>History ▾</span></button>
-      <div id="order-log"></div>
-      <label class="battle-repeat" title="Start another battle on a new map five seconds after each result">
-        <input type="checkbox" id="auto-restart"> Auto-restart
-        <span>New map · 5s delay</span>
-      </label>
-      <details class="nn-library matchup" id="match-setup">
-        <summary>Match setup <span id="match-status"></span></summary>
-        <label>Battlefield<select id="map-size">
-          <option value="1">Small · 1×1 km · 3 zones</option>
-          <option value="2">Medium · 2×2 km · 5 zones</option>
-          <option value="3">Large · 3×3 km · 7 zones</option>
-        </select></label>
-        <div class="controller-grid" id="match-grid"></div>
-        <small class="opening-note">After the first buy, commanders replace missing Always 1 units in row order. Starting units count.</small>
-        <small id="match-note" role="status"></small>
-        <div class="nn-version-save">
-          <button type="button" id="match-start">Start new match</button>
-          <button type="button" id="match-end" hidden>End matchup</button>
+    <button type="button" id="map-open" aria-haspopup="dialog" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15"/></svg>
+      <span>Map &amp; seed<small id="map-current">Loading…</small></span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+    </button>
+    <div class="playback">
+      <button id="btn-pause" type="button" title="Pause or resume (Space)">Pause</button>
+      <select id="btn-speed" aria-label="Simulation speed" title="Simulation speed"></select>
+      <button id="btn-restart" type="button" title="Restart this map with the live teams">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5v6h6M4 10a8.5 8.5 0 1 1 1.8 8"/></svg>Restart
+      </button>
+    </div>
+    <div class="nav-tools">
+      <button id="btn-nn-lab" type="button" aria-controls="nn-lab-drawer" aria-expanded="false">Neural Lab</button>
+      <button id="chat-toggle" type="button" aria-controls="game-chat" aria-expanded="false">Codex chat</button>
+      <button class="settings-link" type="button">Settings</button>
+      <details id="tools-menu">
+        <summary aria-label="More controls" title="More controls">•••</summary>
+        <div>
+          <button id="btn-mute" type="button">Sound on</button>
+          <button id="btn-help" type="button">Controls &amp; help</button>
+          <button id="export-simulation" type="button" title="Download up to 10 minutes of data including hidden units">Export simulation</button>
+          <button type="button" class="copy-simulation" title="Copy up to 10 minutes of data including hidden units" aria-live="polite">Copy simulation</button>
+          <small id="engine-status">Starting simulation…</small>
+          <small id="perf-pill"></small>
         </div>
       </details>
     </div>
+  </nav>
+  <div id="startup" role="status"><div class="loader"></div><strong>Preparing battlefield</strong><span>Starting simulation…</span></div>
+
+  <aside id="hud-toolbar" aria-label="Match and commanders">
+    <div class="tool-buttons view-options">
+      <button id="btn-aiblue" type="button" title="Automatic control of Blue">Blue AI</button>
+      <button id="btn-fog" type="button" title="Toggle fog of war">Fog</button>
+      <button id="btn-labels" type="button" aria-pressed="true" title="Unit controller labels">Pilots</button>
+      <button id="btn-routes" type="button" aria-pressed="false" title="Show unit destinations">Routes</button>
+    </div>
+    <div class="match-controls">
+      <button type="button" id="match-open" aria-haspopup="dialog">Match setup <span id="match-status"></span></button>
+      <button type="button" id="orders-toggle" aria-controls="commander-orders" aria-expanded="true">Orders ▴</button>
+    </div>
+    <div id="battle-feed">
+      <button id="review-match" type="button" hidden>View match results</button>
+      <button id="oracle-live" type="button" aria-controls="oracle-panel" title="Open Oracle in Neural Lab. Each team is classified from its opponent’s sightings.">
+        <span class="oracle-heading">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M1 10h4l3-7 4 14 3-7h4"/></svg>
+          Oracle <small id="oracle-mode">Live</small>
+          <span id="oracle-model"></span>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 15 10-10M6 5h9v9"/></svg>
+        </span>
+        <span class="oracle-readout team-blue"><b>Blue</b><span></span><small></small></span>
+        <span class="oracle-readout team-red"><b>Red</b><span></span><small></small></span>
+      </button>
+      <div id="commander-orders">
+        <button type="button" aria-expanded="false">Commander orders <span>History ▾</span></button>
+        <div id="order-log"></div>
+        <label class="battle-repeat">
+          <input type="checkbox" id="auto-restart"> Auto-restart
+          <span id="repeat-note">New seed · 5s</span>
+        </label>
+        <div class="repeat-choice"><label><input type="checkbox" id="keep-seed"> Keep seed on auto-restart</label></div>
+      </div>
+    </div>
   </aside>
+
+  <dialog id="match-setup" aria-labelledby="setup-title">
+    <header class="dialog-head">
+      <h2 id="setup-title">Match setup</h2>
+      <span id="live-map"></span>
+      <button type="button" id="setup-close" aria-label="Close match setup">×</button>
+    </header>
+    <div class="setup-switch">
+      <button id="map-tab" type="button" aria-controls="map-pane">Map &amp; seed</button>
+      <button id="teams-tab" type="button" aria-controls="teams-pane">AI teams</button>
+    </div>
+    <div id="setup-scroll">
+      <div id="map-pane">
+        <figure>
+          <div class="preview"><canvas id="map-preview" width="384" height="384" aria-label="Map preview"></canvas><span id="preview-info" role="status"></span></div>
+          <figcaption><span>Blue HQ</span><span>Capture zones</span><span>Red HQ</span></figcaption>
+        </figure>
+        <div class="map-form">
+          <fieldset><legend>Map size</legend>
+            <input id="map-size" type="hidden" value="1">
+            <label><input name="km" type="radio" value="1"><b>Small</b><span>1×1 km</span><small>3 zones</small></label>
+            <label><input name="km" type="radio" value="2"><b>Medium</b><span>2×2 km</span><small>5 zones</small></label>
+            <label><input name="km" type="radio" value="3"><b>Large</b><span>3×3 km</span><small>7 zones</small></label>
+          </fieldset>
+          <label for="map-seed">Map seed</label>
+          <div class="seed-field">
+            <input id="map-seed" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" aria-describedby="map-error">
+            <button id="random-seed" type="button">Shuffle</button>
+          </div>
+          <select id="recent-maps" aria-label="Recent maps"></select>
+          <div class="map-links">
+            <button id="use-live" type="button">Use live map</button>
+            <button id="copy-seed" type="button">Copy seed</button>
+          </div>
+        </div>
+      </div>
+      <div class="nn-library matchup" id="teams-pane" hidden>
+        <div class="controller-grid" id="match-grid"></div>
+        <small class="opening-note">First buy comes after the starting units. Always 1 replaces missing categories in priority order.</small>
+        <small id="match-note" role="status"></small>
+        <button type="button" id="match-end" hidden>End AI matchup</button>
+      </div>
+    </div>
+    <footer>
+      <div><b id="planned-map"></b><small id="setup-caption"></small>
+        <small id="size-change" hidden>Changing size reloads the game and sets the training map.</small>
+        <span id="map-error" role="alert"></span>
+      </div>
+      <button class="primary-btn" type="button" id="play-map">Play this map</button>
+      <button class="primary-btn" type="button" id="match-start" hidden>Start new match</button>
+    </footer>
+  </dialog>
 
   <aside id="game-chat" hidden aria-label="Codex chat">
     <header><strong>Codex chat</strong><small id="chat-link">CLI</small>
@@ -154,40 +237,40 @@
       <div class="nn-head-actions">
         <button class="settings-link nn-expand" type="button">Settings</button>
         <button id="btn-expand-nn-lab" type="button" class="nn-expand" title="Toggle Wide Analytics Dashboard">Expand &#x2922;</button>
-        <button id="btn-close-nn-lab" type="button" class="nn-close" title="Close Neural Lab">&times;</button>
+        <button aria-label="Close Neural Lab" id="btn-close-nn-lab" type="button" class="nn-close" title="Close Neural Lab">&times;</button>
       </div>
     </div>
 
     <!-- Commander + One-at-a-Time Unit Brain Pipeline -->
     <div class="nn-unit-tabs" role="tablist" aria-label="Neural Network Slots">
-      <button class="nn-unit-tab commander active" data-unit="commander" data-label="Strategic Commander" type="button">
+      <button role="tab" class="nn-unit-tab commander active" data-unit="commander" data-label="Strategic Commander" type="button">
         <span>CMD</span><small>READY</small>
       </button>
-      <button class="nn-unit-tab" data-unit="attack-heli" data-label="Attack Helicopter" type="button">
+      <button role="tab" class="nn-unit-tab" data-unit="attack-heli" data-label="Attack Helicopter" type="button">
         <span>Heli</span><small>READY</small>
       </button>
-      <button class="nn-unit-tab" data-unit="anti-air" data-label="Mobile AA" type="button">
+      <button role="tab" class="nn-unit-tab" data-unit="anti-air" data-label="Mobile AA" type="button">
         <span>AA</span><small>READY</small>
       </button>
-      <button class="nn-unit-tab" data-unit="artillery" data-label="155mm Artillery" type="button">
+      <button role="tab" class="nn-unit-tab" data-unit="artillery" data-label="155mm Artillery" type="button">
         <span>Arty</span><small>READY</small>
       </button>
-      <button class="nn-unit-tab" data-unit="tank" data-label="Main Battle Tank" type="button">
+      <button role="tab" class="nn-unit-tab" data-unit="tank" data-label="Main Battle Tank" type="button">
         <span>Tank</span><small>READY</small>
       </button>
-      <button class="nn-unit-tab" data-unit="transport" data-label="Transport Helicopter" type="button">
+      <button role="tab" class="nn-unit-tab" data-unit="transport" data-label="Transport Helicopter" type="button">
         <span>Trans</span><small>READY</small>
       </button>
-      <button class="nn-unit-tab" data-unit="infantry" data-label="Infantry Squad" type="button">
+      <button role="tab" class="nn-unit-tab" data-unit="infantry" data-label="Infantry Squad" type="button">
         <span>Inf</span><small>READY</small>
       </button>
-      <button class="nn-unit-tab" data-unit="stryker" data-label="Stryker APC" type="button">
+      <button role="tab" class="nn-unit-tab" data-unit="stryker" data-label="Stryker APC" type="button">
         <span>APC</span><small>READY</small>
       </button>
-      <button class="nn-unit-tab" data-unit="support" data-label="Support Vehicle" type="button">
+      <button role="tab" class="nn-unit-tab" data-unit="support" data-label="Support Vehicle" type="button">
         <span>Supp</span><small>READY</small>
       </button>
-      <button class="nn-unit-tab" type="button" id="oracle-tab" aria-controls="oracle-panel" aria-selected="false" title="Oracle · Opponent doctrine classifier">
+      <button role="tab" class="nn-unit-tab" type="button" id="oracle-tab" aria-controls="oracle-panel" aria-selected="false" title="Oracle · Opponent doctrine classifier">
         <span>Oracle</span><small>LIVE</small>
       </button>
     </div>
@@ -232,9 +315,18 @@
       </details>
     </section>
 
+    <nav id="lab-nav" aria-label="Neural Lab sections">
+      <button data-jump="lab-setup">Setup</button>
+      <button data-jump="lab-run">Train</button>
+      <button data-jump="exam-setup">Exam</button>
+      <button data-jump="lab-results">Results</button>
+      <button data-jump="lab-rewards">Rewards</button>
+      <button data-jump="lab-config">Parameters</button>
+    </nav>
     <div class="nn-scroll">
-      <details class="nn-library matchup">
+      <details class="nn-library matchup" id="lab-setup">
         <summary>Training opponents <span id="training-status"></span></summary>
+        <small id="training-map"></small>
         <div class="controller-grid" id="training-grid"></div>
         <small class="opening-note">After First buy, the commander saves CP for missing Always 1 units in row order. Starting units count. Extra units are allowed.</small>
         <small>Copy match setup replaces both training lineups, including First buy and Always 1.</small>
@@ -244,18 +336,9 @@
           <button type="button" id="training-reset">Reset lineup</button>
         </div>
       </details>
-      <section class="nn-library" aria-label="Network versions">
-        <div class="nn-version-heading">TEST NETWORKS <button id="net-pair">Watch pair</button></div>
-        <label>Commander<select id="net-commander"></select></label>
-        <label><span id="pilot-name">Attack Helicopter</span><select id="net-attack-heli"></select></label>
-        <div class="nn-version-save">
-          <input id="net-name" aria-label="Network name" maxlength="48" placeholder="Version name (optional)">
-          <button id="net-save" type="button">Save champion</button>
-        </div>
-        <small id="net-note" role="status"></small>
-      </section>
       <details class="nn-library matchup" id="exam-setup">
         <summary>Exam setup <span id="exam-status"></span></summary>
+        <label>Candidate<select id="exam-candidate"></select></label>
         <label>Lineup source<select id="exam-source">
           <option value="training">Training opponents</option>
           <option value="match">Match setup</option>
@@ -268,23 +351,37 @@
           <option value="2">Medium · 2×2 km · 5 zones</option>
           <option value="3">Large · 3×3 km · 7 zones</option>
         </select></label>
+        <div class="exam-seed-row"><label for="exam-seed">First exam seed</label><span class="seed-field">
+          <input id="exam-seed" inputmode="numeric" placeholder="Default set" autocomplete="off">
+          <button type="button" id="exam-current">Use live</button>
+          <button type="button" id="exam-default">Clear</button>
+        </span></div>
         <small id="exam-note" role="status"></small>
         <div class="controller-grid" id="exam-grid"></div>
         <button id="exam-copy" type="button">Customize a copy</button>
       </details>
       <!-- Primary Evolution & Live Watch Controls -->
-      <div class="nn-actions">
+      <div class="nn-actions" id="lab-run">
         <button id="nn-btn-train" type="button" class="nn-primary">Train Evolution</button>
         <button id="nn-btn-step-gen" data-generations="1" type="button">+1 Gen</button>
-        <button id="nn-btn-watch" type="button" class="nn-accent">Watch selected</button>
+        <button id="nn-btn-watch" type="button" class="nn-accent">Watch champion</button>
         <button id="nn-btn-exam" type="button">Run Exam (5 Seeds)</button>
         <button id="nn-btn-deploy" type="button">Commander NN: OFF</button>
-        <button id="nn-btn-reset" type="button" class="danger">Reset</button>
+        <button id="nn-btn-reset" type="button" class="danger">Reset current</button>
         <button type="button" data-generations="10">+10 Gen</button>
         <button type="button" data-generations="50">+50 Gen</button>
         <button type="button" data-generations="100">+100 Gen</button>
       </div>
 
+      <div class="nn-version-save" id="champion-save">
+        <input id="net-name" aria-label="Network name" maxlength="48" placeholder="Network name (optional)">
+        <button id="net-save" type="button">Save champion</button>
+      </div>
+      <small id="net-note" role="status"></small>
+      <div class="training-reset">
+        <span id="reset-state" role="status">All presets in this browser</span>
+        <button type="button" id="reset-training">Reset all training…</button>
+      </div>
       <section class="auto-plan">
         <label>Auto training · extra generations
           <input id="plan-count" type="number" min="1" max="10000" step="1" value="500">
@@ -307,8 +404,8 @@
           <span id="nn-tune-values" class="mono"></span>
         </div>
         <div class="nn-coach-box mono" id="nn-coach-box">Training Coach: Click "Train Evolution" to begin collecting live convergence &amp; reward diagnostics.</div>
-      <div class="nn-exam-wrap">
-        <div class="nn-exam-box mono" id="nn-exam-box">No Exam yet — click "Run Exam (5 Seeds)" to test generalization on unseen battles.</div>
+      <div class="nn-exam-wrap" id="lab-results">
+        <div class="nn-exam-box mono" id="nn-exam-box">Run an exam to compare performance across five maps.</div>
         <details id="nn-exam-lineup" hidden><summary></summary><div></div></details>
         <div class="nn-exam-seeds mono" id="nn-exam-seeds" hidden></div>
       </div>
@@ -343,7 +440,7 @@
           </div>
 
           <!-- Doctrine Presets + Tunable Reward Shaping Sliders -->
-          <div class="nn-section">
+          <div class="nn-section" id="lab-rewards">
             <div class="nn-sec-head">
               <span>FITNESS REWARD SHAPING</span>
               <div class="nn-presets" id="nn-presets-row">
@@ -373,7 +470,7 @@
             </div>
             <canvas id="nn-net-canvas" width="380" height="224"></canvas>
             <div id="nn-senses" class="sense-values mono"></div>
-            <div class="nn-intent mono" id="nn-intent">Click "Watch selected" to watch the Commander Network direct the entire army.</div>
+            <div class="nn-intent mono" id="nn-intent">Use Watch to inspect the commander’s orders.</div>
             <div class="nn-dispatch-log mono" id="nn-dispatch-log"></div>
           </div>
 
@@ -397,7 +494,7 @@
           </div>
 
           <!-- Evolution Hyperparameters & Scenario -->
-          <div class="nn-section">
+          <div class="nn-section" id="lab-config">
             <div class="nn-sec-head"><span>TRAINING SCENARIO &amp; HYPERPARAMETERS</span></div>
             <div class="nn-select-grid">
               <label>
@@ -467,14 +564,14 @@
   </aside>
 
   <!-- Toast feedback -->
-  <div id="toast" hidden></div>
+  <div id="toast" role="status" hidden></div>
 
   <!-- Bottom Tactical Dock: Minimap | Reinforcements & Orders | Selection Inspector -->
   <footer id="hud-bottom">
     <section class="panel minimap-panel">
       <div class="panel-head">
         <span id="radar-size">RADAR 1×1 km</span>
-        <span class="mono subtle" id="unit-counts">12 vs 12</span>
+        <span class="mono subtle" id="unit-counts">– vs –</span>
       </div>
       <canvas id="minimap" width="196" height="196" aria-label="Interactive tactical minimap"></canvas>
     </section>
@@ -505,7 +602,7 @@
         </button>
         <button class="prod-btn" data-kind="2" type="button">
           <span class="hotkey">3</span>
-          <span class="prod-title">Transport Heli</span>
+          <span class="prod-title">Air transport</span>
           <span class="prod-role">4x Airlift</span>
           <span class="prod-cost">120 CP · 187 km/h</span>
         </button>
@@ -517,7 +614,7 @@
         </button>
         <button class="prod-btn" data-kind="4" type="button">
           <span class="hotkey">5</span>
-          <span class="prod-title">Support Veh</span>
+          <span class="prod-title">Support</span>
           <span class="prod-role">Repair + Ammo</span>
           <span class="prod-cost">110 CP · 45 km/h</span>
         </button>
@@ -544,33 +641,83 @@
 
     <section class="panel inspector-panel">
       <div class="panel-head">
-        <span id="sel-title">NO SELECTION</span>
+        <span id="sel-title">UNIT INSPECTOR</span>
         <span class="mono subtle" id="sel-count"></span>
       </div>
       <div id="sel-body" class="sel-empty">
-        Left-click or drag box to select Vanguard units. Right-click to move or follow. Shift + right-click queues waypoints. Alt + right-click for attack, transport or resupply.
+        Click a unit or drag to select. Right-click to move or follow. Shift queues waypoints.
       </div>
     </section>
   </footer>
 
-  <!-- Victory Overlay -->
-  <div id="victory-overlay" hidden>
-    <div class="victory-card">
-      <div class="victory-kicker" id="victory-reason">TOTAL DOMINATION</div>
-      <h1 id="victory-title">VANGUARD VICTORY</h1>
-      <p id="victory-stats"></p>
-      <div id="oracle-result" hidden></div>
-      <div id="restart-countdown" hidden>
-        <span role="status"></span>
-        <button id="stop-restarts" type="button">Stop auto-restart</button>
+  <dialog id="victory-overlay" aria-labelledby="victory-title" aria-describedby="victory-reason">
+    <header class="result-header">
+      <svg class="result-cup" viewBox="0 0 48 48" aria-hidden="true">
+        <path d="M13 11H5q0 14 12 14m18-14h8q0 14-12 14M24 31v7m-9 4h18m-14-1 2-3h6l2 3"/>
+        <path fill="currentColor" fill-opacity=".13" d="M13 6h22q0 23-11 25Q13 29 13 6Z"/>
+        <path fill="currentColor" stroke="none" d="m24 11 2 4 4.5.7-3.25 3.1.75 4.4-4-2-4 2 .75-4.4-3.25-3.1L22 15Z"/>
+      </svg>
+      <div>
+        <h1 id="victory-title" tabindex="-1" autofocus></h1>
+        <p id="victory-reason"></p>
       </div>
-      <button id="show-roster" class="primary-btn" type="button">Unit stats</button>
-      <button id="export-final" type="button" title="Download up to 10 minutes of JSON data for both factions, including hidden units">Export simulation</button>
-      <button type="button" class="copy-simulation" title="Copy up to 10 minutes of JSON for both sides, including hidden units" aria-live="polite">Copy simulation</button>
-      <button id="btn-play-again" type="button" class="primary-btn">Deploy New Battle</button>
+      <time id="victory-time" title="Match duration"></time>
+      <button id="dismiss-results" type="button" aria-label="Close results and view battlefield" title="View battlefield (Esc)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+      </button>
+    </header>
+    <section class="result-score" aria-label="Final score">
+      <div class="team-blue">Blue <strong id="final-blue"></strong></div>
+      <span>Victory points</span>
+      <div class="team-red">Red <strong id="final-red"></strong></div>
+      <div id="result-bar" aria-hidden="true"><i></i><i></i></div>
+    </section>
+    <section id="oracle-result" aria-labelledby="oracle-summary" hidden>
+      <h2 id="oracle-summary">Oracle estimates <small id="oracle-final-model"></small></h2>
+      <table>
+        <thead><tr><th>Team</th><th>Estimate</th><th>Actual mix</th></tr></thead>
+        <tbody>
+          <tr><th scope="row" class="team-blue">Blue</th><td></td><td></td></tr>
+          <tr><th scope="row" class="team-red">Red</th><td></td><td></td></tr>
+        </tbody>
+      </table>
+    </section>
+    <div class="result-tools">
+      <button id="show-roster" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M6 16v-5m6 5V4m6 12V8"/></svg>
+        Unit stats
+      </button>
+      <button id="export-final" type="button" title="Download up to 10 minutes of JSON data for both factions, including hidden units">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+        <span>Export simulation</span>
+      </button>
+      <button type="button" class="copy-simulation" title="Copy up to 10 minutes of JSON for both sides, including hidden units" aria-live="polite">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg>
+        <span>Copy simulation</span>
+      </button>
     </div>
-  </div>
+    <div id="restart-countdown" hidden>
+      <span role="status"></span>
+      <button id="stop-restarts" type="button">Stop auto-restart</button>
+    </div>
+    <footer>
+      <span id="victory-map-info"></span>
+      <button id="victory-map" type="button">Map &amp; seed</button>
+      <button id="btn-play-again" type="button"><span>New map</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17m-7-7 7 7-7 7"/></svg>
+      </button>
+    </footer>
+  </dialog>
 
+  <dialog id="reset-confirm" aria-labelledby="reset-title">
+    <form method="dialog">
+      <h2 id="reset-title">Reset all training?</h2>
+      <p>This stops training and returns the commander and all eight unit populations to generation 0 across every preset in this browser. Unsaved progress and exam results will be lost.</p>
+      <p>Saved networks, Oracle versions, tuning settings and run history stay available.</p>
+      <button value="cancel" autofocus>Cancel</button>
+      <button value="reset">Reset all training</button>
+    </form>
+  </dialog>
   <dialog id="copy-json" aria-label="Copy simulation">
     <p>Clipboard access unavailable. Press ⌘C or Ctrl+C to copy the selected JSON.</p>
     <textarea readonly wrap="off" aria-label="Simulation JSON"></textarea>
@@ -585,7 +732,7 @@
   <dialog id="help-dialog">
     <div class="dialog-head">
       <h2>FRONTIER COMMAND — Tactical Field Manual</h2>
-      <button id="btn-close-help" type="button">&times;</button>
+      <button aria-label="Close help" id="btn-close-help" type="button">&times;</button>
     </div>
     <div class="dialog-body">
       <div class="manual-grid">
@@ -598,7 +745,7 @@
             <li><strong>Transport Helicopter:</strong> Rapidly airlifts up to <strong>4 Infantry squads</strong> across terrain. Alt + right-click Infantry or press <code>L</code> to pick up; press <code>U</code> to deploy.</li>
             <li><strong>Forests</strong> — Green circles provide 2× armor for all units inside, including aircraft.</li>
             <li><strong>Cover</strong> — Right-click a red-roofed house with infantry to enter for 5× armor. Order a move to leave. Ground units route around trees, rocks and buildings. Off-road speed is one-third of road speed.</li>
-            <li><strong>Infantry squads</strong> attack ground units and capture zones at <strong>2.2× speed</strong> by default.</li>
+            <li><strong>Infantry squads</strong> deploy aboard a transport. A squad uses a free seat at HQ or buys a Stryker with it. The price includes any new vehicle. Select the transport and press <code>U</code> to unload. Infantry capture zones at <strong>2.2× speed</strong> by default.</li>
             <li><strong>Support Vehicle:</strong> Carries a finite <strong>100-unit supply cargo</strong> and serves one unit at a time within 16 m. Both units must stop to <strong>repair HP</strong> (green beam) and <strong>resupply ammo</strong> (gold beam). Empty trucks automatically return to HQ.</li>
             <li><strong>HQ buyback:</strong> Once a unit leaves its base, returning within 65 m of its own HQ removes it and credits its commander <strong>⅓ of its cost</strong>. Passengers are also sold. HQ provides no repairs or ammunition.</li>
             <li><strong>Mobile AA</strong> is the only unit that can damage attack and transport helicopters. Each eligible artillery shell has one interception chance, set to 20% by default in Settings → Mobile AA → Combat.</li>
@@ -606,6 +753,8 @@
           </ul>
         </div>
         <div>
+          <h3>Map &amp; seed</h3>
+          <p>Choose a map size, enter a seed or shuffle, then preview the layout. Restart repeats the live map. Auto-restart picks a new seed unless you select Keep seed.</p>
           <h3>Controls</h3>
           <ul>
             <li><strong>Left-Click / Drag:</strong> Select unit(s); double-click a tank or helicopter for its view. Drag to look around, R to recenter, Esc to return. Shift + double-click selects all friendly units of that type. Other types retain double-click group selection.</li>

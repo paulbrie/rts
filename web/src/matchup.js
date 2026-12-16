@@ -1,4 +1,5 @@
-import {MAP_KM, NUM_ZONES, MAP_NAME} from './battlefield.js';
+import {parseSeed} from './map-picker.js';
+import {MAP_KM, NUM_ZONES} from './battlefield.js';
 import {UNIT_COSTS} from './wasm-bridge.js';
 import {networkModes,networkNames,pilotModes,upgradeNetwork,validateNetwork,networkLabel} from './network-library.js';
 
@@ -108,7 +109,7 @@ function loadTeams(ex,teams,setNetwork,worker=false){
   });
 }
 
-export function createMatchup(sim,library,start,stop,busy){
+export function createMatchup(sim,library,start,stop,mapPicker){
   const key='frontier_matchup_v1_'+sim.preset.id;
   const liveKey=key+'_live';
   let draft=[{},{}], active=null, live=[{},{}];
@@ -126,11 +127,6 @@ export function createMatchup(sim,library,start,stop,busy){
     if(Array.isArray(saved)&&saved.length===2&&saved.every(t=>t&&typeof t==='object')) draft=saved;
   } catch {}
   const setup=document.getElementById('match-setup');
-  const panel=document.getElementById('commander-orders');
-  setup.addEventListener('toggle',()=>{
-    // Return to both live orders after editing, even in a short viewport.
-    panel.scrollTop=setup.open && setup.offsetTop+145>panel.clientHeight ? setup.offsetTop : 0;
-  });
   const grid=document.getElementById('match-grid');
   const note=document.getElementById('match-note');
   const end=document.getElementById('match-end');
@@ -149,13 +145,13 @@ export function createMatchup(sim,library,start,stop,busy){
       if(typeof requested==='object')return JSON.stringify(current)!==JSON.stringify(requested);
       return String(current.id??current)!==String(requested);
     }));
-    status.textContent=pending?'Changes pending':MAP_NAME+' · '+teamLabel(teamSize(live))+(active?' · Live':'');
+    status.textContent=teamLabel(teamSize(live))+(pending?' · Draft':active?' · Live':'')+'  ›';
     if(resize){
-      note.textContent='Start new match reloads the game at this size. Training and exams will also use the new map.';
+      note.textContent='The new size applies to the match and training. Exams have their own map settings.';
       return;
     }
     note.textContent=pending?'Start a new match to apply edits. Auto-restart keeps the live lineup.':
-      active?'Restart keeps these controllers. Auto-AI toggles Blue control.':
+      active?'Restart keeps these controllers. Blue AI toggles automatic control.':
       'Team follows the commander. Scripted uses the built-in AI. Save a champion to add its version here.';
   }
   function refresh(){
@@ -186,18 +182,17 @@ export function createMatchup(sim,library,start,stop,busy){
   }
   document.getElementById('match-start').onclick=()=>{
     try{
-      const size=Number(map.value);
-      if(size!==MAP_KM&&busy())throw Error('Pause training or finish the exam before changing maps.');
+      const {km:size,seed}=mapPicker.read();
       const teams=resolveMatchup(draft,library);
       const next=structuredClone(draft);
       try{localStorage.setItem(liveKey,JSON.stringify(next));}
       catch{if(size!==MAP_KM)throw Error('Cannot save this lineup for the map change.');}
       active=teams;
       live=next;
-      start(size);
+      start(size,seed);
       update();
-      setup.open=false;
-    }catch(e){note.textContent=e.message;}
+      mapPicker.applied();
+    }catch(e){document.getElementById('map-error').textContent=e.message;}
   };
   function clear(){
     if(!active)return;
@@ -208,7 +203,7 @@ export function createMatchup(sim,library,start,stop,busy){
     update();
     stop();
   }
-  end.onclick=()=>{clear();setup.open=false;};
+  end.onclick=()=>{clear();setup.close();};
   refresh();
   return {refresh,clear,setCommander,mapSize:()=>Number(map.value),copyDraft:()=>structuredClone(draft),get active(){return !!active;},apply(){applyMatchup(sim,active);}};
 }
@@ -269,8 +264,9 @@ function renderGrid(grid,draft,library,save,candidate,locked,exam){
       select.disabled=locked;
       select.add(first?new Option('Auto','auto'):new Option('Off','off'));
       pilotModes.forEach((mode,i)=>{
-        const option=new Option(labels[i+1]+' · '+UNIT_COSTS[i],mode);
+        const option=new Option(labels[i+1]+' · '+UNIT_COSTS[i]+(mode==='infantry'?' + transport':''),mode);
         option.title=networkNames[mode]+' · '+UNIT_COSTS[i]+' CP';
+        if(mode==='infantry')option.title+=' plus transport if no seat is available at HQ. A new Stryker costs '+UNIT_COSTS[7]+' CP.';
         select.add(option);
       });
       if(!first)minimumSelects[f].push(select);
@@ -420,7 +416,10 @@ export function examLineup(source,draft,library,mode,candidate){
   return {teams,controllers,source,label,details,battle:mode!=='commander'&&(source!=='training'||!!teams)};
 }
 
-export function createExamMatchup(presetId,library,matchup,opponents){
+export function createExamMatchup(presetId,library,matchup,opponents,sim){
+  const seed=document.getElementById('exam-seed');
+  const current=document.getElementById('exam-current');
+  const reset=document.getElementById('exam-default');
   const key='frontier_exam_matchup_v1_'+presetId;
   const source=document.getElementById('exam-source');
   const map=document.getElementById('exam-map');
@@ -432,6 +431,7 @@ export function createExamMatchup(presetId,library,matchup,opponents){
   try{
     const saved=JSON.parse(localStorage.getItem(key));
     if(['1','2','3'].includes(saved?.map))map.value=saved.map;
+    if(saved?.first!=null)seed.value=saved.first;
     if(Object.hasOwn(examSources,saved?.source))source.value=saved.source;
     if(saved?.custom?.length===2&&saved.custom.every(t=>t&&typeof t==='object'))custom=saved.custom;
   }catch{}
@@ -439,10 +439,10 @@ export function createExamMatchup(presetId,library,matchup,opponents){
   const mapSize=()=>Number(map.value)||(source.value==='match'?matchup.mapSize():MAP_KM);
   function snapshot(){
     const km=mapSize();
-    return {...examLineup(source.value,draft(),library,mode,candidate),km};
+    return {...examLineup(source.value,draft(),library,mode,candidate),km,first:seed.value.trim()?parseSeed(seed.value):null};
   }
   function save(){
-    try{localStorage.setItem(key,JSON.stringify({source:source.value,map:map.value,custom}));}catch{}
+    try{localStorage.setItem(key,JSON.stringify({source:source.value,map:map.value,first:seed.value,custom}));}catch{}
     update();
   }
   function update(){
@@ -450,6 +450,7 @@ export function createExamMatchup(presetId,library,matchup,opponents){
       const run=snapshot();
       status.textContent=status.title=run.label;
       note.textContent=run.km+'×'+run.km+' km · '+(run.km*2+1)+' zones. '+
+        (run.first==null?'Default five seeds. ':'Five consecutive seeds from '+run.first+'. ')+
         (locked?'Lineup locked for all five seeds.':source.value==='custom'?'Edits only affect exams.':'Choose Customize a copy to edit this lineup.')+
         ' Blue '+(mode==='commander'?'commander 1':networkNames[mode])+' uses the selected test network.'+
         (run.km>1?' For longer travel times, consider Play until match ends.':'');
@@ -459,11 +460,15 @@ export function createExamMatchup(presetId,library,matchup,opponents){
     if(locked&&busy)return;
     mode=role;locked=busy;candidate=name;
     const editable=source.value==='custom';
+    seed.disabled=current.disabled=reset.disabled=locked;
     map.disabled=source.disabled=copy.disabled=locked;
     copy.textContent=editable?'Reset exam lineup':'Customize a copy';
     renderGrid(grid,draft(),library,save,mode,locked||!editable,candidate);
     update();
   }
+  seed.oninput=save;
+  current.onclick=()=>{seed.value=String(sim.exports.sim_match_seed()>>>0);save();};
+  reset.onclick=()=>{seed.value='';save();};
   map.onchange=source.onchange=()=>{refresh();save();};
   copy.onclick=()=>{
     if(source.value==='match'&&map.value==='auto')map.value=String(mapSize());

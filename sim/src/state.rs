@@ -13,6 +13,22 @@ const GROUND_STRIDE: usize = MAP_HALF as usize + 1;
 pub const NUM_UNIT_KINDS: usize = 8;
 pub const MAX_UNITS_PER_FACTION: usize = 40;
 pub const MAX_CARGO: usize = 4;
+pub const HQ_RETURN_RADIUS: f32 = 65.0;
+
+#[derive(Clone, Copy)]
+pub enum InfantryRide {
+    Seat(usize),
+    Buy(UnitKind),
+}
+
+impl InfantryRide {
+    pub fn extra_cost(self) -> f32 {
+        match self {
+            Self::Seat(_) => 0.,
+            Self::Buy(kind) => kind.stats().cost,
+        }
+    }
+}
 pub const WIN_POINTS: f32 = 1000.0;
 pub const DT: f32 = 1.0 / 60.0;
 const MPH_TO_MPS: f32 = 0.44704;
@@ -688,6 +704,8 @@ pub struct World {
     pub commanders: usize,
     pub seat: usize, // current decision pass, restored to zero between passes
     pub unit_seat: [usize; MAX_UNITS],
+    pub zone_assignment: [u8; MAX_UNITS],
+    pub zone_counts: [[u16; NUM_ZONES]; 6],
     pub buyer: [usize;2],
     pub buyer_since: [u32;2],
     pub cmd_telemetry: CmdTelemetry,
@@ -757,6 +775,7 @@ impl World {
     }
 
     pub fn set_team_size(&mut self, size:usize) {
+        self.zone_assignment.fill(u8::MAX);
         self.commanders=size.clamp(1,3);
         self.buyer=[0;2];
         self.buyer_since=[self.tick;2];
@@ -857,6 +876,8 @@ impl World {
             cmd_nn_enabled: false,
             cmd_brain,
             orders_log: Default::default(),
+            zone_assignment: [u8::MAX; MAX_UNITS],
+            zone_counts: Default::default(),
             commanders:1, seat:0, unit_seat:[0;MAX_UNITS], buyer:[0;2], buyer_since:[0;2],
             cmd_telemetry: CmdTelemetry::default(),
 
@@ -1076,6 +1097,7 @@ impl World {
 
     pub fn spawn_unit(&mut self, kind: UnitKind, faction: u8, x: f32, z: f32) -> Option<usize> {
         let slot = self.units.alloc()?;
+        self.zone_assignment[slot] = u8::MAX;
         self.unit_seat[slot]=self.seat;
         self.oracle.seen[slot] = false;
         let stats = kind.stats();
@@ -1095,7 +1117,7 @@ impl World {
         self.servicing[slot] = None;
         self.manual_path[slot] = false;
         let (hx,hz)=Self::hq_pos(faction);
-        self.left_hq[slot]=(x-hx).hypot(z-hz)>=65.;
+        self.left_hq[slot]=(x-hx).hypot(z-hz)>=HQ_RETURN_RADIUS;
         self.spawn_tick[slot] = self.tick;
         self.overrides.remove(&slot);
         self.record_id[slot] = self.records.len();
@@ -1173,26 +1195,100 @@ impl World {
                 (UnitKind::AntiAir, fwd_x - dir * 18.0, -18.0),
                 (UnitKind::Artillery, fwd_x - dir * 75.0, 26.0),
             ];
-            let priority = [0,6,3,10,7,12,1,5,13,8,4,2,9,11];
+            // Reserve carrier slots within the chosen army size, including
+            // small starts and presets that allow only one squad per vehicle.
+            let priority = [0,6,9,3,7,12,1,5,13,8,4,2,10,11];
             let selected = &priority[..starting_units().min(formation.len())];
+            let capacity = cargo_limit().clamp(1, MAX_CARGO);
+            let squads = selected.iter().filter(|&&i| formation[i].0 == UnitKind::Infantry).count();
+            let seats = selected.iter().filter(|&&i| formation[i].0.is_transport()).count();
+            let mut missing = squads.div_ceil(capacity).saturating_sub(seats);
+            let mut formation = formation;
+            for &i in selected.iter().rev() {
+                if missing == 0 { break; }
+                if formation[i].0 != UnitKind::Infantry && !formation[i].0.is_transport() {
+                    formation[i].0 = UnitKind::Stryker;
+                    missing -= 1;
+                }
+            }
+            let mut passengers = [0; 3];
+            let mut carriers = [0; 3];
+            let (mut loaded,mut vehicles) = (0,0);
             for (index,(kind,x,z)) in formation.into_iter().enumerate() {
-                if selected.contains(&index) { self.spawn_unit(kind,faction,x,z); }
+                if !selected.contains(&index) { continue; }
+                if let Some(id) = self.spawn_unit(kind,faction,x,z) {
+                    if kind.is_transport() { carriers[vehicles]=id; vehicles+=1; }
+                    if kind == UnitKind::Infantry { passengers[loaded]=id; loaded+=1; }
+                }
+            }
+            for (j,&inf) in passengers[..loaded].iter().enumerate() {
+                self.embark_unit(inf,carriers[j % vehicles]);
             }
         }
     }
 
+    // Only use seats still in the deployment area. Never recall a field
+    // vehicle, intercept a manual order or board a vehicle being sold.
+    pub fn infantry_ride(&self, faction: u8) -> InfantryRide {
+        let (hx,hz) = Self::hq_pos(faction);
+        let limit = cargo_limit();
+        let eligible = (0..MAX_UNITS).filter(|&i| {
+            self.units.alive[i] && self.units.faction[i] == faction
+                && self.units.kind[i].is_transport() && !self.manual_path[i]
+                && !self.left_hq[i] && (self.units.cargo_count[i] as usize) < limit
+                && self.units.unload_ticks[i] == 0
+                && (self.units.order[i]!=OrderKind::UnloadAt ||
+                    (self.units.order_x[i]-hx).hypot(self.units.order_z[i]-hz) > HQ_RETURN_RADIUS)
+                && matches!(self.units.order[i],OrderKind::Idle | OrderKind::Move | OrderKind::AttackMove | OrderKind::UnloadAt)
+                && (self.units.x[i]-hx).hypot(self.units.z[i]-hz) < HQ_RETURN_RADIUS
+        });
+        if let Some(i) = eligible.min_by_key(|&i| (self.unit_seat[i]!=self.seat, self.units.cargo_count[i])) {
+            return InfantryRide::Seat(i);
+        }
+        // A required air transport can satisfy both purchases at once.
+        if let Some(teams) = &self.matchup {
+            for &kind in teams[faction as usize].always_one.iter().flatten() {
+                if kind.is_transport() && !(0..MAX_UNITS).any(|i| self.units.alive[i]
+                    && self.units.faction[i]==faction && self.units.kind[i]==kind
+                    && self.units.effective_order(i)!=OrderKind::LeaveBattle) {
+                    return InfantryRide::Buy(kind);
+                }
+            }
+        }
+        InfantryRide::Buy(UnitKind::Stryker)
+    }
+
     pub fn try_produce_unit(&mut self, faction: u8, kind: UnitKind) -> i32 {
-        if self.winner >= 0 {
-            return -1;
-        }
-        if self.count_faction_units(faction) >= faction_limit() {
-            return -2;
-        }
-        let cost = kind.stats().cost;
+        if self.winner >= 0 { return -1; }
+        let ride = (kind == UnitKind::Infantry).then(|| self.infantry_ride(faction));
+        let slots = if matches!(ride, Some(InfantryRide::Buy(_))) { 2 } else { 1 };
+        let cost = kind.stats().cost + ride.map_or(0., InfantryRide::extra_cost);
         let f = faction as usize;
-        if self.requisition[f] < cost {
-            return -3;
-        }
+        // Reserve the entire purchase before spending, recording either unit
+        // or advancing the commander rotation.
+        if self.count_faction_units(faction) + slots > faction_limit() { return -2; }
+        if self.requisition[f] < cost { return -3; }
+        if self.units.alive.iter().filter(|&&alive| !alive).take(slots).count() < slots { return -4; }
+
+        let slot = if let Some(ride) = ride {
+            let (x,z) = Self::hq_pos(faction);
+            let squad = self.spawn_unit(kind,faction,x,z).unwrap();
+            let carrier = match ride {
+                InfantryRide::Seat(i) => i,
+                InfantryRide::Buy(vehicle) => self.deploy_vehicle(faction, vehicle),
+            };
+            self.embark_unit(squad,carrier);
+            squad
+        } else {
+            self.deploy_vehicle(faction,kind)
+        };
+        self.requisition[f] -= cost;
+        self.buyer[f]=(self.seat+1)%self.commanders;
+        self.buyer_since[f]=self.tick;
+        slot as i32
+    }
+
+    fn deploy_vehicle(&mut self, faction: u8, kind: UnitKind) -> usize {
         let (hx, hz) = Self::hq_pos(faction);
         let dir = if faction == FACTION_BLUE { 1.0 } else { -1.0 };
         let random_x = hx + dir * self.rng.range(24.0, 54.0);
@@ -1209,31 +1305,25 @@ impl World {
             }
             gap
         };
-        // Prefer the paved exit for slow walkers. Search the rest of the apron if occupied.
+        // Keep transport spawns inside the boarding area, off the exit lane.
         let mut spawn=(random_x,random_z);
         let mut best=f32::NEG_INFINITY;
-        for n in 0..54 {
-            let (x,z)=if n<5 && kind==UnitKind::Infantry {
-                let x=hx+dir*(54.-n as f32*6.);
-                (x,road_center(x))
-            } else if n<=5 { (random_x,random_z) }
-            else { (hx+dir*(54.-((n-6)%4) as f32*10.),hz-55.+((n-6)/4) as f32*10.) };
+        for n in 0..=48 {
+            let (x,z)=if n==0 {
+                if kind.is_transport() { (hx+dir*28., random_z.signum()*18.) }
+                else { (random_x,random_z) }
+            } else { (hx+dir*(54.-((n-1)%4) as f32*10.),hz-55.+((n-1)/4) as f32*10.) };
+            if kind.is_transport() && (x-hx).hypot(z-hz)>=HQ_RETURN_RADIUS { continue; }
             let gap=clearance(x,z);
             if gap>best { best=gap; spawn=(x,z); }
             if gap>=0. {break;}
         }
         let (ox,oz)=spawn;
-        if let Some(slot) = self.spawn_unit(kind, faction, ox, oz) {
-            self.requisition[f] -= cost;
-            self.buyer[f]=(self.seat+1)%self.commanders;
-            self.buyer_since[f]=self.tick;
-            self.units.order[slot] = OrderKind::AttackMove;
-            self.units.order_x[slot] = hx + dir * 130.0;
-            self.units.order_z[slot] = oz;
-            slot as i32
-        } else {
-            -4
-        }
+        let slot = self.spawn_unit(kind, faction, ox, oz).unwrap();
+        self.units.order[slot] = OrderKind::AttackMove;
+        self.units.order_x[slot] = hx + dir * 130.0;
+        self.units.order_z[slot] = oz;
+        slot
     }
 
     #[inline]
@@ -1999,6 +2089,10 @@ pub extern "C" fn sim_setting(row: usize, col: usize, value: f32) -> f32 {
     SETTINGS.with(|s| {
         let (units, rules) = &mut *s.borrow_mut();
         // Row 7 remains match rules for saved presets.
+        if row == 7 && col == 7 && value.is_finite() {
+            rules[7] = value.round().clamp(1., MAX_CARGO as f32);
+            return rules[7];
+        }
         let slot = if row == 7 {
             rules.get_mut(col)
         } else {

@@ -17,6 +17,7 @@ function node(tag,text='',cls=''){
 export function createObserver(sim){
   let lastTick=-1,seed,lastSecond=-1,finished=false;
   const history=[[],[]];
+  const previous=new Uint32Array(16);
   return function sample(hud,model,force=false){
     const current=sim.exports.sim_match_seed(),seconds=Math.floor(hud.tickCount/60);
     if(seed!==current||hud.tickCount<lastTick||force){
@@ -25,15 +26,20 @@ export function createObserver(sim){
       finished=false;
       for(const series of history)series.length=0;
     }
+    if(finished || (lastSecond>=0 && lastTick===hud.tickCount && hud.winner<0))return;
     lastTick=hud.tickCount;
-    if(finished || (lastSecond===seconds && hud.winner<0))return;
-    lastSecond=seconds;
     // Only aggregate team sightings are available to the classifier.
     const ptr=sim.exports.sim_oracle_counts();
     const counts=new Uint32Array(sim.exports.memory.buffer,ptr,16);
+    // React to new sightings on the next frame. Keep just one chart point
+    // per simulated second even when several units come into view together.
+    if(lastSecond===seconds && hud.winner<0 && previous.every((v,i)=>v===counts[i]))return;
+    previous.set(counts);
+    lastSecond=seconds;
     const estimates=sides.map((_,side)=>{
       const result=predict(model.weights,counts.subarray(side*8,side*8+8));
       const series=history[side];
+      if(series.at(-1)?.[0]===seconds)series.pop();
       series.push([seconds,result.n>=3?result.confidence:null]);
       while(series[0][0]<seconds-120)series.shift();
       return {...result,series};
@@ -48,6 +54,46 @@ export function createObserver(sim){
       actual=teams.map(actualMix);
     }
     return {seconds,estimates,actual};
+  };
+}
+
+// Estimates are indexed by observer. The HUD and results both name the
+// observed team, so Blue's row uses Red's observations and vice versa.
+export function teamEstimates({estimates,actual}){
+  return sides.map((team,i)=>{
+    const {n,label,confidence}=estimates[1-i];
+    const estimate=names[label];
+    const detail=n<3?n+'/3 seen':percent(confidence);
+    return {team,estimate,detail,n,actual:actual && names[actual[i]]};
+  });
+}
+
+function mountReadouts(){
+  const rows=Array.from(byId('live').querySelectorAll('.oracle-readout'));
+  const result=byId('result');
+  const finalRows=result.querySelectorAll('tbody tr');
+  return (snapshot,selected)=>{
+    const model=selected?'v'+selected:'Starter';
+    const teams=teamEstimates(snapshot);
+    byId('model').textContent=model;
+    byId('mode').textContent=snapshot.actual?'Final':'Live';
+    rows.forEach((row,i)=>{
+      const {estimate,detail,n}=teams[i];
+      row.querySelector('span').textContent=n<3?'Gathering data':estimate;
+      row.querySelector('small').textContent=detail;
+      row.title=sides[1-i]+' has spotted '+n+' unique '+sides[i]+' units. '+
+        (n<3?'At least 3 are needed.':'Leading probability: '+detail+'. Estimates below 45% are unknown.');
+    });
+    result.hidden=!snapshot.actual;
+    if(!snapshot.actual)return;
+    byId('final-model').textContent=model;
+    finalRows.forEach((row,i)=>{
+      row.cells[1].textContent=teams[i].estimate;
+      row.cells[2].textContent=teams[i].actual;
+    });
+    const summary=teams.map(t=>t.team+' · '+t.estimate+' → '+t.actual).join('\n');
+    byId('last').hidden=false;
+    byId('last').textContent='Oracle '+model+' · estimate → actual deployments\n'+summary;
   };
 }
 
@@ -123,6 +169,7 @@ export function createOracle(sim,library){
   const games=byId('games'),train=byId('train'),progress=byId('progress');
   const key='frontier_oracle_v1_'+sim.preset.id;
   const sample=createObserver(sim);
+  const readouts=mountReadouts();
   const cards=[mountEstimate(0),mountEstimate(1)];
   let versions=[starter],selected=0,worker=null,last=null;
   try{
@@ -155,14 +202,16 @@ export function createOracle(sim,library){
   function tick(hud,force=false){
     const next=sample(hud,versions[selected],force);
     if(!next)return;
+    // The chart advances with the clock. The sidebar only needs changes to
+    // the observations or model. Keep the match report as it was at the end
+    // even if a different version is previewed in the Lab afterwards.
+    const changed=!last || force || last.actual || next.actual ||
+      next.estimates.some((e,i)=>{
+        const before=last.estimates[i];
+        return e.n!==before.n || e.label!==before.label || e.confidence!==before.confidence;
+      });
+    if(changed && !(last?.actual && next.actual))readouts(next,selected);
     last=next;
-    if(next.actual){
-      const summary=next.estimates.map((r,i)=>sides[1-i]+' · '+names[r.label]+' → '+names[next.actual[1-i]]).join('\n');
-      for(const el of [byId('last'),byId('result')]){
-        el.hidden=false;
-        el.textContent=(selected?'Oracle v'+selected:'Oracle starter')+' · estimate → actual deployments\n'+summary;
-      }
-    }
     render();
   }
   function activate(open){
@@ -222,5 +271,5 @@ export function createOracle(sim,library){
   };
   refresh();
   status.textContent='New versions are saved in this browser for the current preset.';
-  return {activate,tick,render,get active(){return !panel.hidden;}};
+  return {activate,tick,render,stop(){if(worker)finish('Training stopped. Saved versions retained.');},get active(){return !panel.hidden;},get busy(){return !!worker;}};
 }

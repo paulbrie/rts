@@ -55,7 +55,7 @@ export const SFX = {
   REFUND: 1 << 8,
 };
 
-export async function loadSimWasm(url = WASM_URL, preset) {
+export async function loadSimWasm(url = WASM_URL, preset, seed=Date.now()>>>0) {
   const response = await fetch(url);
   if (!response.ok) {
     throw new Error(`Failed to fetch ${url}: HTTP ${response.status}`);
@@ -73,7 +73,7 @@ export async function loadSimWasm(url = WASM_URL, preset) {
     UNIT_COSTS[i] = row.cost;
     UNIT_MAX_SPEEDS_KMH[i] = Math.round(row.speed * 3.6);
   });
-  ex.sim_init(Date.now() >>> 0);
+  ex.sim_init(seed >>> 0);
 
   const hudPtr = ex.sim_hud_ptr();
   const hudLen = ex.sim_hud_len();
@@ -187,6 +187,15 @@ export async function loadSimWasm(url = WASM_URL, preset) {
     orderUnload: (usePos = false, x = 0, z = 0) => ex.sim_order_unload(usePos ? 1 : 0, x, z),
     orderLoadNearest: () => ex.sim_order_load_nearest(),
     orderStop: () => ex.sim_order_stop(),
+    infantryRide(){
+      const ride=ex.sim_infantry_ride();
+      const vehicle=ride<0?-ride-1:null;
+      return {
+        carrier:ride>=0?ride:null, vehicle,
+        cost:UNIT_COSTS[3]+(vehicle===null?0:UNIT_COSTS[vehicle]),
+        slots:vehicle===null?1:2,
+      };
+    },
     produce: (kind) => ex.sim_produce(kind),
     setPaused: (p) => ex.sim_set_paused(p ? 1 : 0),
     setSpeed: (s) => ex.sim_set_speed(s),
